@@ -1,0 +1,6 @@
+{
+  "name": "Cursed Clash",
+  "description": "A fast-paced Jujutsu platform fighter featuring Gojo and Sukuna with two-button attacks, practice mode with recovery dummy, character guide, and live room multiplayer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
