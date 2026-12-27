@@ -31,6 +31,7 @@ interface ConnectedPlayer {
   team: number;
   ready: boolean;
   input: InputState;
+  fighterId?: number;
 }
 
 interface Room {
@@ -62,6 +63,18 @@ const DEFAULT_CPU_CHARS: CharacterId[] = [
   'nanami',
   'maki',
   'yuta',
+  'ryu',
+  'uro',
+  'kurourushi',
+  'dhruv',
+  'geto',
+  'reggie',
+  'mai',
+  'inumaki',
+  'kashimo',
+  'hakari',
+  'mechamaru',
+  'miwa',
   'gojo',
 ];
 const DEFAULT_CPU_TEAMS: number[] = Array.from({ length: MAX_ROOM_SIZE }, () => 2);
@@ -104,7 +117,19 @@ function sanitizeCharacter(raw: unknown): CharacterId {
     raw === 'todo' ||
     raw === 'nanami' ||
     raw === 'maki' ||
-    raw === 'yuta'
+    raw === 'yuta' ||
+    raw === 'ryu' ||
+    raw === 'uro' ||
+    raw === 'kurourushi' ||
+    raw === 'dhruv' ||
+    raw === 'geto' ||
+    raw === 'reggie' ||
+    raw === 'mai' ||
+    raw === 'inumaki' ||
+    raw === 'kashimo' ||
+    raw === 'hakari' ||
+    raw === 'mechamaru' ||
+    raw === 'miwa'
   ) {
     return raw;
   }
@@ -120,7 +145,8 @@ function sanitizeStage(raw: unknown): StageId {
     raw === 'shinjuku' ||
     raw === 'kyoto' ||
     raw === 'school' ||
-    raw === 'practice'
+    raw === 'practice' ||
+    raw === 'testing'
   ) {
     return raw;
   }
@@ -153,6 +179,7 @@ function sanitizeInput(raw: unknown): InputState {
     grabLeft: Boolean(r.grabLeft),
     grabRight: Boolean(r.grabRight),
     finalSmash: Boolean(r.finalSmash),
+    domain: Boolean(r.domain),
   };
 }
 
@@ -240,6 +267,11 @@ function startRoomMatch(room: Room): void {
   room.sim = sim;
   room.tickCount = 0;
 
+  // Bind each connected human to their authoritative fighter ID for disconnect handling
+  connectedPlayers.forEach((p, idx) => {
+    p.fighterId = sim.state.fighters[idx]?.id;
+  });
+
   broadcastRoom(room, {
     type: 'match_started',
     room: toRoomPayload(room),
@@ -280,22 +312,59 @@ function removeFromRoom(ws: WebSocket): void {
   socketToRoom.delete(ws);
 
   const { room, slot } = entry;
-  if (room.players[slot]?.ws === ws) {
+  const leaver = room.players[slot];
+  if (leaver?.ws === ws) {
     room.players[slot] = null;
+  }
+
+  const remainingPlayers = room.players.filter((p): p is ConnectedPlayer => p !== null);
+  if (remainingPlayers.length === 0) {
+    stopRoomLoop(room);
+    room.sim = null;
+    rooms.delete(room.code);
+    return;
+  }
+
+  const remaining = remainingPlayers[0];
+  room.hostSlot = remaining.slot;
+  remaining.ready = false;
+
+  // If someone disconnects mid-match during multiplayer, end the round and award automatic victory!
+  if (room.status === 'playing' && room.mode === 'multiplayer' && room.sim && leaver) {
+    stopRoomLoop(room);
+    const sim = room.sim;
+    const leaverFighter =
+      leaver.fighterId !== undefined
+        ? sim.state.fighters.find((f) => f.id === leaver.fighterId)
+        : undefined;
+    if (leaverFighter) {
+      leaverFighter.stocks = 0;
+      leaverFighter.pose = 'ko';
+    }
+
+    // Choose the remaining connected player (preferring someone still standing)
+    const connectedFighterIds = new Set(
+      remainingPlayers.map((p) => p.fighterId).filter((id): id is number => id !== undefined)
+    );
+    const winnerFighter =
+      sim.state.fighters.find((f) => connectedFighterIds.has(f.id) && f.pose !== 'ko') ??
+      sim.state.fighters.find((f) => connectedFighterIds.has(f.id)) ??
+      sim.state.fighters.find((f) => !f.isCurse && f.pose !== 'ko') ??
+      null;
+
+    sim.state.status = 'finished';
+    sim.state.winnerId = winnerFighter ? winnerFighter.id : null;
+    sim.state.winReason = `${leaver.name} disconnected — automatic victory!`;
+    room.status = 'finished';
+
+    broadcastRoom(room, { type: 'state', snapshot: sim.state });
+    broadcastRoom(room, { type: 'room_update', room: toRoomPayload(room) });
+    return;
   }
 
   stopRoomLoop(room);
   room.sim = null;
   room.status = 'lobby';
-
-  const remaining = room.players.find((p): p is ConnectedPlayer => p !== null);
-  if (!remaining) {
-    rooms.delete(room.code);
-    return;
-  }
-
-  room.hostSlot = remaining.slot;
-  remaining.ready = false;
   broadcastRoom(room, { type: 'room_update', room: toRoomPayload(room) });
 }
 

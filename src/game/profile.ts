@@ -1,3 +1,5 @@
+import type { CharacterId } from './types';
+
 export interface PlayerProfile {
   name: string;
   level: number;
@@ -5,10 +7,14 @@ export interface PlayerProfile {
   wins: number;
   matches: number;
   bestWave?: number;
+  cash: number;
+  ownedSkins: string[];
+  equippedSkins: Partial<Record<CharacterId, string>>;
 }
 
 export interface MatchExpResult {
   gainedExp: number;
+  gainedCash: number;
   baseExp: number;
   bonusExp: number;
   mode: 'vs_ai' | 'multiplayer' | 'wave';
@@ -32,6 +38,9 @@ export const DEFAULT_PROFILE: PlayerProfile = {
   wins: 0,
   matches: 0,
   bestWave: 0,
+  cash: 150,
+  ownedSkins: [],
+  equippedSkins: {},
 };
 
 export function expRequiredForLevel(level: number): number {
@@ -45,10 +54,10 @@ export function sanitizeProfileName(raw: string): string {
 }
 
 export function loadProfile(): PlayerProfile {
-  if (typeof window === 'undefined') return { ...DEFAULT_PROFILE };
+  if (typeof window === 'undefined') return { ...DEFAULT_PROFILE, ownedSkins: [], equippedSkins: {} };
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_PROFILE };
+    if (!raw) return { ...DEFAULT_PROFILE, ownedSkins: [], equippedSkins: {} };
     const parsed = JSON.parse(raw) as Partial<PlayerProfile>;
     return {
       name: typeof parsed.name === 'string' ? sanitizeProfileName(parsed.name) : 'Sorcerer',
@@ -57,9 +66,17 @@ export function loadProfile(): PlayerProfile {
       wins: typeof parsed.wins === 'number' && parsed.wins >= 0 ? Math.floor(parsed.wins) : 0,
       matches: typeof parsed.matches === 'number' && parsed.matches >= 0 ? Math.floor(parsed.matches) : 0,
       bestWave: typeof parsed.bestWave === 'number' && parsed.bestWave >= 0 ? Math.floor(parsed.bestWave) : 0,
+      cash: typeof parsed.cash === 'number' && parsed.cash >= 0 ? Math.floor(parsed.cash) : 150,
+      ownedSkins: Array.isArray(parsed.ownedSkins)
+        ? parsed.ownedSkins.filter((s): s is string => typeof s === 'string')
+        : [],
+      equippedSkins:
+        parsed.equippedSkins && typeof parsed.equippedSkins === 'object'
+          ? { ...parsed.equippedSkins }
+          : {},
     };
   } catch {
-    return { ...DEFAULT_PROFILE };
+    return { ...DEFAULT_PROFILE, ownedSkins: [], equippedSkins: {} };
   }
 }
 
@@ -70,6 +87,35 @@ export function saveProfile(profile: PlayerProfile): void {
   } catch {
     // Ignore storage quota/privacy failures gracefully
   }
+}
+
+export function purchaseSkin(profile: PlayerProfile, skinId: string, character: CharacterId, price: number): PlayerProfile {
+  if (profile.ownedSkins.includes(skinId) || profile.cash < price) return profile;
+  const next: PlayerProfile = {
+    ...profile,
+    cash: profile.cash - price,
+    ownedSkins: [...profile.ownedSkins, skinId],
+    equippedSkins: { ...profile.equippedSkins, [character]: skinId },
+  };
+  saveProfile(next);
+  return next;
+}
+
+export function equipSkin(profile: PlayerProfile, character: CharacterId, skinId: string | null): PlayerProfile {
+  const nextEquipped = { ...profile.equippedSkins };
+  if (skinId === null) {
+    delete nextEquipped[character];
+  } else if (profile.ownedSkins.includes(skinId)) {
+    nextEquipped[character] = skinId;
+  } else {
+    return profile;
+  }
+  const next: PlayerProfile = {
+    ...profile,
+    equippedSkins: nextEquipped,
+  };
+  saveProfile(next);
+  return next;
 }
 
 export function awardMatchExp(
@@ -89,15 +135,20 @@ export function awardMatchExp(
 
   let baseExp = 0;
   let bonusExp = 0;
+  let gainedCash = 0;
   if (isWave) {
     baseExp = Math.max(30, waveReached * 28);
     bonusExp = Math.min(400, kos * 8 + bossesDefeated * 110);
+    gainedCash = Math.max(25, waveReached * 30 + bossesDefeated * 120 + kos * 3);
   } else {
-    // Multiplayer grants significantly more EXP than CPU matches
+    // Multiplayer grants significantly more EXP and Cash than CPU matches
     baseExp = isMp ? (won ? 210 : 105) : won ? 90 : 40;
     bonusExp = isMp
       ? Math.min(90, kos * 22 + Math.floor(damageDealt / 30) * 8)
       : Math.min(45, kos * 10 + Math.floor(damageDealt / 35) * 4);
+    gainedCash = isMp
+      ? (won ? 220 : 85) + Math.min(120, kos * 25)
+      : (won ? 120 : 35) + Math.min(60, kos * 12);
   }
   const gainedExp = baseExp + bonusExp;
 
@@ -114,17 +165,21 @@ export function awardMatchExp(
   const newReq = expRequiredForLevel(newLevel);
 
   const updatedProfile: PlayerProfile = {
-    name: profile.name,
+    ...profile,
     level: newLevel,
     exp: newExp,
+    cash: (profile.cash ?? 0) + gainedCash,
     wins: profile.wins + (won && !isWave ? 1 : 0),
     matches: profile.matches + 1,
     bestWave: Math.max(profile.bestWave ?? 0, isWave ? waveReached : 0),
+    ownedSkins: profile.ownedSkins ?? [],
+    equippedSkins: profile.equippedSkins ?? {},
   };
   saveProfile(updatedProfile);
 
   return {
     gainedExp,
+    gainedCash,
     baseExp,
     bonusExp,
     mode,

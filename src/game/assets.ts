@@ -10,6 +10,7 @@ export const STAGE_BACKGROUNDS: Record<StageId, string> = {
   kyoto: '/src/assets/images/bg_kyoto_arena_1798309714660.jpg',
   school: '/src/assets/images/bg_school_arena_1798309714431.jpg',
   practice: '/src/assets/images/bg_practice_dojo_1798304934791.jpg',
+  testing: '',
 };
 
 export const CHARACTER_PORTRAITS: Record<CharacterId, string> = {
@@ -26,4 +27,16 @@ export const CHARACTER_PORTRAITS: Record<CharacterId, string> = {
   nanami: '/src/assets/images/portrait_nanami_1798310683551.jpg',
   maki: '/src/assets/images/portrait_maki_1798310683919.jpg',
   yuta: '/src/assets/images/portrait_yuta_1798310683746.jpg',
+  ryu: '/src/assets/images/portrait_ryu_1798392152205.jpg',
+  uro: '/src/assets/images/portrait_uro_1798392152894.jpg',
+  kurourushi: '/src/assets/images/portrait_kurourushi_1798392152553.jpg',
+  dhruv: '/src/assets/images/portrait_dhruv_1798392154029.jpg',
+  geto: '/src/assets/images/portrait_geto_1798392154538.jpg',
+  reggie: '/src/assets/images/portrait_reggie_1798392154272.jpg',
+  mai: '/src/assets/images/portrait_mai_1798392166388.jpg',
+  inumaki: '/src/assets/images/portrait_inumaki_1798392167065.jpg',
+  kashimo: '/src/assets/images/portrait_kashimo_1798392167071.jpg',
+  hakari: '/src/assets/images/portrait_hakari_1798392168336.jpg',
+  mechamaru: '/src/assets/images/portrait_mechamaru_1798392167284.jpg',
+  miwa: '/src/assets/images/portrait_miwa_1798392168236.jpg',
 };

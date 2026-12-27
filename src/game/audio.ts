@@ -358,6 +358,58 @@ class SoundEngine {
         this.tone(380, 156, 0.32, 0.14 * v, 'triangle', 0.02);
         this.playNoise(0.24, 900, 0.16 * v, 'lowpass');
         break;
+      case 'toad_tongue':
+        // Elastic whip snap + sticky slurp pop
+        this.tone(240, 680, 0.09, 0.14 * v, 'sine');
+        this.playNoise(0.11, 2100, 0.16 * v, 'bandpass', 0.02);
+        this.tone(540, 180, 0.14, 0.11 * v, 'triangle', 0.06);
+        break;
+      case 'domain_cast':
+        // Monumental sub bass boom + haunting chime resonance
+        this.tone(120, 26, 0.85, 0.34 * v, 'sawtooth');
+        this.tone(68, 20, 0.95, 0.3 * v, 'sine');
+        this.tone(520, 1040, 0.48, 0.14 * v, 'triangle', 0.04);
+        this.playNoise(0.55, 850, 0.24 * v, 'lowpass');
+        break;
+      case 'domain_clash':
+        // Shattering pressure collision between two domains!
+        this.tone(150, 32, 0.72, 0.36 * v, 'square');
+        this.tone(920, 190, 0.48, 0.22 * v, 'sawtooth');
+        this.playNoise(0.52, 2400, 0.28 * v, 'bandpass');
+        break;
+      case 'domain_win':
+        // Triumphant shattering victory surge
+        this.tone(220, 880, 0.4, 0.22 * v, 'triangle');
+        this.tone(110, 28, 0.7, 0.32 * v, 'sine');
+        this.playNoise(0.45, 1600, 0.22 * v, 'bandpass');
+        break;
+      case 'fire_arrow':
+        // Roaring bow draw ignite + blazing explosion
+        this.tone(320, 68, 0.62, 0.3 * v, 'sawtooth');
+        this.playNoise(0.58, 720, 0.3 * v, 'lowpass');
+        this.tone(1240, 260, 0.22, 0.14 * v, 'triangle', 0.03);
+        break;
+      case 'gunshot':
+        this.playNoise(0.11, 2800, 0.28 * v, 'highpass');
+        this.tone(420, 64, 0.1, 0.2 * v, 'square');
+        break;
+      case 'lightning':
+        this.playNoise(0.24, 4200, 0.26 * v, 'highpass');
+        this.tone(1480, 110, 0.2, 0.18 * v, 'sawtooth');
+        this.tone(860, 180, 0.16, 0.14 * v, 'square', 0.03);
+        break;
+      case 'jackpot':
+        // Bright sparkling pachinko slot chime!
+        this.tone(587, 587, 0.1, 0.15 * v, 'triangle', 0);
+        this.tone(784, 784, 0.1, 0.15 * v, 'triangle', 0.07);
+        this.tone(988, 988, 0.1, 0.16 * v, 'triangle', 0.14);
+        this.tone(1174, 1568, 0.34, 0.2 * v, 'sine', 0.21);
+        break;
+      case 'cannon_beam':
+        this.tone(180, 44, 0.56, 0.28 * v, 'sawtooth');
+        this.tone(780, 210, 0.45, 0.14 * v, 'triangle', 0.02);
+        this.playNoise(0.45, 1300, 0.24 * v, 'bandpass');
+        break;
     }
   }
 }

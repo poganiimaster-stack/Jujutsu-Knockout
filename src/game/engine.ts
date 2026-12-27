@@ -1,5 +1,9 @@
+import { characterHasDomain, DOMAIN_DEFS } from './domainData';
+import { getNewFighterSpec } from './fighterConfigs';
+import { SKIN_BY_ID } from './skins';
 import { STAGES } from './stages';
 import type {
+  ActiveDomain,
   CharacterId,
   CurseKind,
   FighterState,
@@ -38,6 +42,7 @@ export const EMPTY_INPUT: InputState = {
   grabLeft: false,
   grabRight: false,
   finalSmash: false,
+  domain: false,
 };
 
 interface CharStats {
@@ -182,6 +187,18 @@ const CHAR_STATS: Record<CharacterId, CharStats> = {
     weight: 0.98,
     fallSpeed: 0.98,
   },
+  ryu: { runSpeed: 465, accel: 3150, airAccel: 2050, airMaxSpeed: 405, jumpVel: -795, doubleJumpVel: -740, weight: 1.15, fallSpeed: 1.05 },
+  uro: { runSpeed: 530, accel: 3650, airAccel: 2450, airMaxSpeed: 465, jumpVel: -845, doubleJumpVel: -790, weight: 0.92, fallSpeed: 0.92 },
+  kurourushi: { runSpeed: 495, accel: 3400, airAccel: 2250, airMaxSpeed: 435, jumpVel: -820, doubleJumpVel: -765, weight: 1.06, fallSpeed: 1.0 },
+  dhruv: { runSpeed: 445, accel: 3000, airAccel: 1950, airMaxSpeed: 395, jumpVel: -785, doubleJumpVel: -735, weight: 1.02, fallSpeed: 0.98 },
+  geto: { runSpeed: 485, accel: 3300, airAccel: 2150, airMaxSpeed: 425, jumpVel: -815, doubleJumpVel: -760, weight: 1.08, fallSpeed: 1.02 },
+  reggie: { runSpeed: 500, accel: 3450, airAccel: 2250, airMaxSpeed: 435, jumpVel: -820, doubleJumpVel: -765, weight: 0.98, fallSpeed: 0.98 },
+  mai: { runSpeed: 495, accel: 3400, airAccel: 2200, airMaxSpeed: 430, jumpVel: -810, doubleJumpVel: -755, weight: 0.9, fallSpeed: 0.96 },
+  inumaki: { runSpeed: 520, accel: 3550, airAccel: 2350, airMaxSpeed: 445, jumpVel: -830, doubleJumpVel: -775, weight: 0.94, fallSpeed: 0.97 },
+  kashimo: { runSpeed: 550, accel: 3850, airAccel: 2550, airMaxSpeed: 480, jumpVel: -850, doubleJumpVel: -790, weight: 1.0, fallSpeed: 1.0 },
+  hakari: { runSpeed: 515, accel: 3550, airAccel: 2300, airMaxSpeed: 445, jumpVel: -835, doubleJumpVel: -780, weight: 1.14, fallSpeed: 1.04 },
+  mechamaru: { runSpeed: 440, accel: 3000, airAccel: 1950, airMaxSpeed: 390, jumpVel: -785, doubleJumpVel: -735, weight: 1.24, fallSpeed: 1.08 },
+  miwa: { runSpeed: 520, accel: 3600, airAccel: 2350, airMaxSpeed: 450, jumpVel: -830, doubleJumpVel: -770, weight: 0.92, fallSpeed: 0.96 },
 };
 
 function clamp(v: number, min: number, max: number): number {
@@ -222,6 +239,67 @@ function findNearestSolidPlatformPoint(x: number, stage: StageDef): { x: number;
   return { x: bestX, y: best.y, plat: best };
 }
 
+function getAllWalkablePlatforms(stage: StageDef, tempPlatforms: Platform[]): Platform[] {
+  return tempPlatforms.length > 0 ? [...stage.platforms, ...tempPlatforms] : stage.platforms;
+}
+
+function isOverWalkableGround(
+  x: number,
+  y: number,
+  stage: StageDef,
+  tempPlatforms: Platform[],
+  margin = 0
+): Platform | null {
+  let best: Platform | null = null;
+  let bestDy = Infinity;
+  for (const p of getAllWalkablePlatforms(stage, tempPlatforms)) {
+    if (x >= p.x + margin && x <= p.x + p.w - margin) {
+      // Only treat platforms at or beneath the fighter's feet as walkable ground
+      const dy = p.y - y;
+      if (dy >= -24 && dy <= 240 && dy < bestDy) {
+        bestDy = dy;
+        best = p;
+      }
+    }
+  }
+  return best;
+}
+
+function getStageOuterBounds(stage: StageDef): { minX: number; maxX: number } {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const p of getSolidPlatforms(stage)) {
+    if (p.x < minX) minX = p.x;
+    if (p.x + p.w > maxX) maxX = p.x + p.w;
+  }
+  return { minX, maxX };
+}
+
+function findNextPlatformAhead(
+  x: number,
+  y: number,
+  dir: 1 | -1,
+  stage: StageDef,
+  tempPlatforms: Platform[],
+  maxGap = 720
+): Platform | null {
+  let best: Platform | null = null;
+  let bestDist = Infinity;
+  for (const p of getAllWalkablePlatforms(stage, tempPlatforms)) {
+    // Only consider platforms roughly reachable vertically
+    if (p.y < y - 340 || p.y > y + 260) continue;
+    const edgeDist = dir > 0 ? p.x - x : x - (p.x + p.w);
+    if (edgeDist > -20 && edgeDist <= maxGap) {
+      const score = Math.max(0, edgeDist) + (p.passthrough ? 25 : 0);
+      if (score < bestDist) {
+        bestDist = score;
+        best = p;
+      }
+    }
+  }
+  return best;
+}
+
 export interface FighterSetup {
   label: string;
   character: CharacterId;
@@ -243,6 +321,42 @@ export class GameSimulation {
   private nextId = 1;
   private nextFighterId = 0;
   private aiTimer = 0;
+  private activeMoveOwnerId: number | undefined;
+
+  private getSkinAttackColor(f: FighterState | undefined, fallback: string): string {
+    if (!f?.skinId) return fallback;
+    return SKIN_BY_ID[f.skinId]?.attackColor ?? fallback;
+  }
+
+  private isSilencedByDomain(f: FighterState): boolean {
+    if (f.isCurse || f.pose === 'ko') return false;
+    for (const d of this.state.domains) {
+      if (d.effect !== 'blossom_domain' || d.startupTimer > 0) continue;
+      if (d.ownerId === f.id) continue;
+      const owner = this.findFighterById(d.ownerId);
+      if (owner && f.team > 0 && owner.team === f.team) continue;
+      if (Math.hypot(f.x - d.x, f.y - 38 - d.y) <= d.radius) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private addTempPlatform(plat: Platform): void {
+    if (this.state.tempPlatforms.length >= 16) {
+      this.state.tempPlatforms.shift();
+    }
+    this.state.tempPlatforms.push(plat);
+  }
+
+  private distanceToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 1) return Math.hypot(px - x1, py - y1);
+    const t = clamp(((px - x1) * dx + (py - y1) * dy) / lenSq, 0, 1);
+    return Math.hypot(px - (x1 + dx * t), py - (y1 + dy * t));
+  }
 
   constructor(
     mode: GameMode,
@@ -344,6 +458,11 @@ export class GameSimulation {
       autoResetPracticeDamage: false,
       finalFlashTimer: 0,
       finalBanner: null,
+      domains: [],
+      domainClash: null,
+      domainBanner: null,
+      toadTongues: [],
+      tempPlatforms: [],
       waveNumber: mode === 'wave' ? 0 : 0,
       waveState: 'intermission',
       waveTimer: mode === 'wave' ? 0.6 : 0,
@@ -366,6 +485,14 @@ export class GameSimulation {
   private getHostiles(f: FighterState): FighterState[] {
     return this.state.fighters.filter((other) => {
       if (other.id === f.id || other.pose === 'ko') return false;
+      // Rogue Mahoraga attacks BOTH Megumi AND every opponent (and everyone attacks it back!)
+      if (f.isMahoraga || other.isMahoraga) return true;
+      // Never target or hurt your own Domain Shadow Clone (or vice versa)
+      if (f.shadowOwnerId === other.id || other.shadowOwnerId === f.id) return false;
+      if (f.shadowOwnerId !== undefined && other.shadowOwnerId === f.shadowOwnerId) return false;
+      // Never target or hurt your own Transfigured Human summon (or vice versa)
+      if (f.summonOwnerId === other.id || other.summonOwnerId === f.id) return false;
+      if (f.summonOwnerId !== undefined && other.summonOwnerId === f.summonOwnerId) return false;
       if (this.state.mode === 'wave') {
         return Boolean(f.isCurse) !== Boolean(other.isCurse);
       }
@@ -454,11 +581,15 @@ export class GameSimulation {
       grabHoldTimer: 0,
       pummelCooldown: 0,
       finalMeter: 0,
+      hasDomain: characterHasDomain(character),
+      domainMeter: 0,
+      jackpotTimer: 0,
       shockTimer: 0,
       nueRideActive: false,
       nailMarkTimer: 0,
       blackFlashChance: 0.22,
       blackFlashStreak: 0,
+      transfigureMeter: 0,
       hudShakeTimer: 0,
       delayedHitTimer: 0,
       delayedHitBy: null,
@@ -474,6 +605,10 @@ export class GameSimulation {
       trailAlpha: 0,
       squashX: 1,
       squashY: 1,
+      prevLeft: false,
+      prevRight: false,
+      prevUp: false,
+      prevDown: false,
       prevJump: false,
       prevLight: false,
       prevSpecial: false,
@@ -481,11 +616,17 @@ export class GameSimulation {
       prevGrabLeft: false,
       prevGrabRight: false,
       prevFinalSmash: false,
+      prevDomain: false,
       recovering: false,
       lastKnockbackBy: null,
       kos: 0,
       damageDealt: 0,
     };
+  }
+
+  setFighterSkin(fighterId: number, skinId: string | undefined): void {
+    const f = this.findFighterById(fighterId);
+    if (f) f.skinId = skinId;
   }
 
   resetPractice(): void {
@@ -495,11 +636,20 @@ export class GameSimulation {
     this.respawnFighterInstant(p2, stage.spawns[1].x, stage.spawns[1].y, -1);
     p1.finalMeter = 0;
     p2.finalMeter = 0;
+    p1.domainMeter = 0;
+    p2.domainMeter = 0;
+    p1.jackpotTimer = 0;
+    p2.jackpotTimer = 0;
     this.state.projectiles = [];
     this.state.slashes = [];
     this.state.particles = [];
     this.state.floatingTexts = [];
     this.state.koBeams = [];
+    this.state.domains = [];
+    this.state.domainClash = null;
+    this.state.domainBanner = null;
+    this.state.toadTongues = [];
+    this.state.tempPlatforms = [];
     this.state.screenShake = 0;
     this.state.hitstopTimer = 0;
     this.state.finalFlashTimer = 0;
@@ -595,11 +745,15 @@ export class GameSimulation {
   }
 
   private addSlash(slash: Omit<SlashEffect, 'id'>): void {
-    this.state.slashes.push({ ...slash, id: this.nextId++ });
+    this.state.slashes.push({
+      ...slash,
+      ownerId: slash.ownerId ?? this.activeMoveOwnerId,
+      id: this.nextId++,
+    });
   }
 
   private addParticle(p: Omit<Particle, 'id'>): void {
-    if (this.state.particles.length > 220) {
+    if (this.state.particles.length > 320) {
       this.state.particles.shift();
     }
     this.state.particles.push({ ...p, id: this.nextId++ });
@@ -783,7 +937,20 @@ export class GameSimulation {
         input = rawInputs[humanIdx] ?? EMPTY_INPUT;
         humanIdx++;
       }
+      this.activeMoveOwnerId = f.id;
       this.updateFighter(f, opp, input, stage, dt);
+      this.activeMoveOwnerId = undefined;
+    }
+
+    // Update temporary platforms (Hanami walkable roots & upward branches)
+    for (let i = this.state.tempPlatforms.length - 1; i >= 0; i--) {
+      const plat = this.state.tempPlatforms[i];
+      if (plat.life !== undefined) {
+        plat.life -= dt;
+        if (plat.life <= 0) {
+          this.state.tempPlatforms.splice(i, 1);
+        }
+      }
     }
 
     // Resolve light body separation across all active fighters/curses
@@ -792,15 +959,32 @@ export class GameSimulation {
     // Update projectiles across all hostiles
     this.updateProjectiles(stage, dt);
 
+    // Update active Domain Expansions, Domain Clashes & Toad tongue pulls
+    this.updateDomains(dt);
+    this.enforceDomainBarriers(stage, dt);
+    this.updateToadTongues(dt);
+
     // Check blast zones & curse HP KOs
     for (const f of [...this.state.fighters]) {
-      if (f.pose === 'ko') continue;
+      if (f.pose === 'ko' || f.isShadowClone) continue;
       if (f.isCurse && (f.hp ?? 1) <= 0) {
         this.defeatCurse(f, false);
         continue;
       }
       this.checkBlastZone(f, stage);
     }
+
+    // Remove Megumi Domain shadow clones whose Domain has ended, and remove KO'd summons (Transfigured Human / Mahoraga)
+    const activeDomainIds = new Set(this.state.domains.map((d) => d.id));
+    this.state.fighters = this.state.fighters.filter((f) => {
+      if (f.isShadowClone) {
+        return f.shadowDomainId !== undefined && activeDomainIds.has(f.shadowDomainId) && f.pose !== 'ko';
+      }
+      if (f.isTransfiguredHuman || f.isMahoraga) {
+        return f.pose !== 'ko';
+      }
+      return true;
+    });
 
     // Clean up KO'd curses from the active array to keep frame rate razor fast
     if (this.state.mode === 'wave') {
@@ -927,8 +1111,21 @@ export class GameSimulation {
     curse.maxStocks = 1;
     curse.curseAiTimer = Math.random() * 0.8;
     curse.curseActionCooldown = isBoss ? 1.4 : 0.7 + Math.random() * 0.9;
+    // Randomize every curse's visual appearance (palette, eye color, horn/spike variant, scale)
+    const bodyPalettes = isBoss
+      ? ['#120816', '#1c0a0a', '#0c1622', '#17121e']
+      : ['#1a1129', '#0d261d', '#2b1018', '#141b2d', '#261d0f', '#18181f', '#0f2428'];
+    const rimPalettes = isBoss
+      ? ['#ef4444', '#f97316', '#c084fc', '#fde047']
+      : ['#a855f7', '#22c55e', '#f97316', '#f59e0b', '#38bdf8', '#f43f5e', '#84cc16', '#e879f9'];
+    const eyePalettes = ['#fde047', '#ef4444', '#86efac', '#67e8f9', '#f472b6', '#fb923c'];
+    curse.curseBodyColor = bodyPalettes[Math.floor(Math.random() * bodyPalettes.length)];
+    curse.curseRimColor = rimPalettes[Math.floor(Math.random() * rimPalettes.length)];
+    curse.curseEyeColor = eyePalettes[Math.floor(Math.random() * eyePalettes.length)];
+    curse.curseStyle = Math.floor(Math.random() * 4);
+    curse.curseScale = isBoss ? 1 : 0.86 + Math.random() * 0.34;
     this.state.fighters.push(curse);
-    this.spawnHitBurst(x, y - sizeH * 0.5, isBoss ? '#ef4444' : '#a855f7', isBoss ? 22 : 9, isBoss);
+    this.spawnHitBurst(x, y - sizeH * 0.5, curse.curseRimColor, isBoss ? 22 : 9, isBoss);
   }
 
   private defeatCurse(f: FighterState, blastedOff: boolean): void {
@@ -982,23 +1179,36 @@ export class GameSimulation {
     c.facing = dx >= 0 ? 1 : -1;
 
     if (isFlying) {
-      // Hovering curses drift smoothly through the air toward/around target
+      // Hovering curses stay inside reachable stage bounds instead of camping the far left/right edges!
       c.grounded = false;
-      const desiredDist = kind === 'spitter' ? 270 : 42;
-      const speed = kind === 'flyhead' ? 255 : 195;
-      let goalX = target.x;
-      let goalY = target.y - 54 + Math.sin(c.animTime * 4 + c.id) * 28;
+      const solids = getSolidPlatforms(stage);
+      const minX = Math.min(...solids.map((p) => p.x)) + 90;
+      const maxX = Math.max(...solids.map((p) => p.x + p.w)) - 90;
+      const deckY = Math.min(...solids.map((p) => p.y));
+      const clampedTargetX = clamp(target.x, minX, maxX);
+      const desiredDist = kind === 'spitter' ? 210 : 38;
+      const speed = kind === 'flyhead' ? 265 : 210;
+      let goalX = clampedTargetX;
+      let goalY = clamp(target.y - 54 + Math.sin(c.animTime * 4 + c.id) * 24, deckY - 210, deckY - 46);
       if (kind === 'spitter') {
-        goalX = target.x + (c.x < target.x ? -desiredDist : desiredDist);
-        goalY = target.y - 95 + Math.sin(c.animTime * 3 + c.id) * 32;
+        const side = c.x < clampedTargetX ? -1 : 1;
+        goalX = clamp(clampedTargetX + side * desiredDist, minX, maxX);
+        // If spitter is too close to an edge wall, pull it back toward the opposite playable side
+        if (Math.abs(goalX - clampedTargetX) < 110) {
+          goalX = clamp(clampedTargetX - side * desiredDist, minX, maxX);
+        }
+        goalY = clamp(target.y - 90 + Math.sin(c.animTime * 3 + c.id) * 26, deckY - 230, deckY - 72);
       }
       const gx = goalX - c.x;
       const gy = goalY - c.y;
       const gl = Math.hypot(gx, gy) || 1;
-      c.vx += ((gx / gl) * speed - c.vx) * Math.min(1, dt * 4.5);
-      c.vy += ((gy / gl) * speed - c.vy) * Math.min(1, dt * 4.5);
+      c.vx += ((gx / gl) * speed - c.vx) * Math.min(1, dt * 5.2);
+      c.vy += ((gy / gl) * speed - c.vy) * Math.min(1, dt * 5.2);
       c.x += c.vx * dt;
       c.y += c.vy * dt;
+      // Gently steer back if drifting outside the playable arena edges
+      if (c.x < minX - 60) c.vx = Math.max(c.vx, 220);
+      if (c.x > maxX + 60) c.vx = Math.min(c.vx, -220);
       c.pose = 'run';
 
       // Attack player!
@@ -1042,10 +1252,9 @@ export class GameSimulation {
       c.pose = 'idle';
     }
 
-    // Jump onto platforms or recover over holes
-    const overSolid = isOverSolidGround(c.x, stage, 16);
-    if ((!overSolid && c.vy > 0 && c.y > 120) || (c.grounded && target.y < c.y - 95 && Math.random() < dt * 1.4)) {
-      c.vy = kind === 'boss' ? -840 : -740;
+    // Jump only while grounded when target is higher — no infinite mid-air jumps so curses can fall into the void!
+    if (c.grounded && target.y < c.y - 95 && Math.random() < dt * 1.4) {
+      c.vy = kind === 'boss' ? -820 : -720;
       c.grounded = false;
     }
 
@@ -1210,15 +1419,44 @@ export class GameSimulation {
       }
     }
 
-    // 2. Recover cleanly if off-stage / over a pit
-    const overSolid = isOverSolidGround(bot.x, stage, 18);
-    if (!overSolid || bot.y > 145) {
+    // 2. Smart Gap-Crossing & Off-Stage Recovery (never panic-turn back at a gap lip!)
+    const dx = opp.x - bot.x;
+    const dy = opp.y - bot.y;
+    const dist = Math.hypot(dx, dy);
+    const moveDir: 1 | -1 = dx >= 0 ? 1 : -1;
+
+    const { minX: stageMinX, maxX: stageMaxX } = getStageOuterBounds(stage);
+    const outsideStage = bot.x < stageMinX + 8 || bot.x > stageMaxX - 8;
+    const underFootPlat = isOverWalkableGround(bot.x, bot.y, stage, this.state.tempPlatforms, -6);
+    const nearSolid = isOverSolidGround(bot.x, stage, 4);
+    const mainDeckY = 135;
+
+    // Check if there is a reachable platform ahead toward the opponent (across a pit gap!)
+    const platAhead = findNextPlatformAhead(bot.x, bot.y, moveDir, stage, this.state.tempPlatforms, 760);
+    const crossingGapTowardOpp =
+      !outsideStage &&
+      Math.abs(dx) > 55 &&
+      platAhead !== null &&
+      bot.y <= mainDeckY + 75 &&
+      (bot.jumpsLeft > 0 || bot.upSpecialAvailable);
+
+    // True danger recovery: deep below the main deck, outside stage edges, or over void with no viable jump across
+    const fallenDeep = bot.y > mainDeckY + 60 && !underFootPlat;
+    const strandedOverVoid = !underFootPlat && !nearSolid && !crossingGapTowardOpp;
+    if (fallenDeep || outsideStage || strandedOverVoid) {
       const target = findNearestSolidPlatformPoint(bot.x, stage);
-      out.left = target.x < bot.x - 10;
-      out.right = target.x > bot.x + 10;
-      if (bot.jumpsLeft > 0 && (bot.vy > 110 || bot.y > target.y - 25)) {
+      // If we're crossing toward a valid opposite platform while still near deck height, keep going forward!
+      const goalX =
+        crossingGapTowardOpp && platAhead && bot.y <= mainDeckY + 35
+          ? clamp(opp.x, platAhead.x + 36, platAhead.x + platAhead.w - 36)
+          : target.x;
+      const goalY = crossingGapTowardOpp && platAhead && bot.y <= mainDeckY + 35 ? platAhead.y : target.y;
+
+      out.left = goalX < bot.x - 10;
+      out.right = goalX > bot.x + 10;
+      if (bot.jumpsLeft > 0 && (bot.vy > 85 || bot.y > goalY - 14)) {
         if (!bot.prevJump) out.jump = true;
-      } else if (bot.y > target.y - 20 && !bot.activeMove) {
+      } else if (bot.jumpsLeft === 0 && bot.y > goalY - 8 && !bot.activeMove && bot.vy > -120) {
         out.up = true;
         if (!bot.prevSpecial) out.special = true;
       }
@@ -1232,17 +1470,48 @@ export class GameSimulation {
       return out;
     }
 
-    const dx = opp.x - bot.x;
-    const dy = opp.y - bot.y;
-    const dist = Math.hypot(dx, dy);
-
     // Move toward opponent
     if (Math.abs(dx) > 68) {
       out.left = dx < 0;
       out.right = dx > 0;
     }
 
-    // Jump if opponent is above
+    // Proactive Gap Crossing!
+    // Grounded: right before walking off a gap lip toward opponent -> jump cleanly across!
+    if (bot.grounded && !bot.activeMove && Math.abs(dx) > 55) {
+      const groundAhead = isOverWalkableGround(
+        bot.x + moveDir * 44,
+        bot.y,
+        stage,
+        this.state.tempPlatforms,
+        0
+      );
+      if (!groundAhead && platAhead && !bot.prevJump) {
+        out.jump = true;
+        out.left = moveDir < 0;
+        out.right = moveDir > 0;
+      }
+    }
+
+    // Airborne over a gap heading toward the opponent's platform -> double-jump cleanly across (no panic turn!)
+    if (!bot.grounded && !underFootPlat && !bot.activeMove && platAhead && Math.abs(dx) > 40) {
+      out.left = moveDir < 0;
+      out.right = moveDir > 0;
+      if (bot.jumpsLeft > 0 && (bot.vy > 75 || bot.y > platAhead.y - 6) && !bot.prevJump) {
+        out.jump = true;
+      } else if (
+        bot.jumpsLeft === 0 &&
+        bot.upSpecialAvailable &&
+        bot.y > platAhead.y + 12 &&
+        bot.vy > -60 &&
+        !bot.prevSpecial
+      ) {
+        out.up = true;
+        out.special = true;
+      }
+    }
+
+    // Jump if opponent is above (or on a higher bridge platform)
     if (dy < -80 && bot.grounded && Math.sin(this.aiTimer * 3.1) > 0.25 && !bot.prevJump) {
       out.jump = true;
     }
@@ -1256,6 +1525,66 @@ export class GameSimulation {
           out.up = true;
           return out;
         }
+      }
+    }
+
+    // If holding a grabbed opponent, wait briefly then throw cleanly
+    if (bot.grabbingTargetId !== null) {
+      if (bot.grabHoldTimer > 0.35 && bot.grabHoldTimer < 0.48) {
+        if (!bot.prevLight) out.light = true;
+      } else if (bot.grabHoldTimer >= 0.72) {
+        const toward = opp.x >= bot.x;
+        if (toward && !bot.prevRight) out.right = true;
+        else if (!toward && !bot.prevLeft) out.left = true;
+      }
+      return out;
+    }
+
+    // Use Domain Expansion (T) — prioritize clashing an active enemy Domain or trapping close foes!
+    if (bot.hasDomain && bot.domainMeter >= 100 && !bot.activeMove && !bot.prevDomain) {
+      const enemyDomainNear = this.state.domains.some(
+        (d) => d.ownerId !== bot.id && Math.hypot(bot.x - d.x, bot.y - d.y) < d.radius + 260
+      );
+      if (enemyDomainNear && !this.state.domainClash) {
+        out.domain = true;
+        return out;
+      }
+      if (!this.state.domainClash && dist < 300 && Math.random() < 0.032) {
+        out.domain = true;
+        return out;
+      }
+    }
+
+    // Use Final Smash (G) when meter is full and opponent is within striking distance!
+    if (bot.finalMeter >= 100 && !bot.activeMove && !bot.prevFinalSmash && dist < 440 && Math.abs(dy) < 220) {
+      if (Math.random() < 0.045) {
+        out.finalSmash = true;
+        return out;
+      }
+    }
+
+    // CPU Grab — punish shielding opponents and mix up close-range offense!
+    if (
+      bot.grabCooldown <= 0 &&
+      !bot.activeMove &&
+      !bot.prevGrabLeft &&
+      !bot.prevGrabRight &&
+      Math.abs(dy) < 62 &&
+      dist < 86 &&
+      !opp.isCurse &&
+      opp.grabbedById === null &&
+      opp.grabbingTargetId === null
+    ) {
+      const wantGrab = opp.shielding ? Math.random() < 0.24 : Math.random() < 0.045;
+      if (wantGrab) {
+        if (dx >= 0) {
+          out.right = true;
+          out.grabRight = true;
+        } else {
+          out.left = true;
+          out.grabLeft = true;
+        }
+        return out;
       }
     }
 
@@ -1398,11 +1727,13 @@ export class GameSimulation {
         maxTimer: 1.45,
       };
     } else if (f.character === 'sukuna') {
-      f.moveDuration = 1.55;
+      // Sukuna's G Final Smash is now FUGA: FIRE ARROW! (Malevolent Shrine moved to T Domain!)
+      f.moveDuration = 1.45;
+      this.emitSound('fire_arrow', 1.45);
       this.state.finalBanner = {
-        text: 'MALEVOLENT SHRINE',
+        text: 'FUGA: FIRE ARROW',
         subtitle: f.label,
-        color: '#ef4444',
+        color: '#fb923c',
         timer: 1.55,
         maxTimer: 1.55,
       };
@@ -1416,13 +1747,13 @@ export class GameSimulation {
         maxTimer: 1.45,
       };
     } else if (f.character === 'megumi') {
-      f.moveDuration = 1.5;
+      f.moveDuration = 1.55;
       this.state.finalBanner = {
-        text: 'CHIMERA SHADOW GARDEN',
-        subtitle: f.label,
-        color: '#2dd4bf',
-        timer: 1.55,
-        maxTimer: 1.55,
+        text: 'WITH THIS TREASURE... MAHORAGA',
+        subtitle: `${f.label} · Attacks Everyone!`,
+        color: '#facc15',
+        timer: 1.85,
+        maxTimer: 1.85,
       };
     } else if (f.character === 'nobara') {
       f.moveDuration = 1.45;
@@ -1470,13 +1801,13 @@ export class GameSimulation {
         maxTimer: 1.6,
       };
     } else if (f.character === 'todo') {
-      f.moveDuration = 1.55;
+      f.moveDuration = 1.48;
       this.state.finalBanner = {
-        text: 'BOOGIE WOOGIE: BLITZ',
+        text: 'TITAN IMPACT: LEAP SLAM',
         subtitle: f.label,
         color: '#22d3ee',
-        timer: 1.6,
-        maxTimer: 1.6,
+        timer: 1.55,
+        maxTimer: 1.55,
       };
     } else if (f.character === 'nanami') {
       f.moveDuration = 1.48;
@@ -1496,7 +1827,7 @@ export class GameSimulation {
         timer: 1.55,
         maxTimer: 1.55,
       };
-    } else {
+    } else if (f.character === 'yuta') {
       f.moveDuration = 1.65;
       this.emitSound('rika_roar', 1.45);
       this.state.finalBanner = {
@@ -1505,6 +1836,17 @@ export class GameSimulation {
         color: '#e879f9',
         timer: 1.7,
         maxTimer: 1.7,
+      };
+    } else {
+      const spec = getNewFighterSpec(f.character);
+      f.moveDuration = spec?.finalKind === 'jackpot' ? 1.35 : 1.45;
+      if (spec) this.emitSound(spec.finalSound, 1.45);
+      this.state.finalBanner = {
+        text: spec?.finalName ?? 'ULTIMATE CLASH',
+        subtitle: f.label,
+        color: spec?.accent ?? '#fde047',
+        timer: 1.6,
+        maxTimer: 1.6,
       };
     }
   }
@@ -1563,43 +1905,47 @@ export class GameSimulation {
         this.spawnHitBurst(f.x + f.facing * 76, f.y - 46, '#c084fc', 24, true);
       }
     } else if (f.character === 'sukuna') {
+      // SUKUNA: FUGA — DIVINE FLAME FIRE ARROW (reworked G Final Smash!)
       f.vx *= Math.pow(0.05, dt);
       f.vy = Math.min(f.vy, 0) * Math.pow(0.1, dt);
-      // Barrage of 8 giant black-core, white-outlined Cleave slashes!
-      const marks = [0.34, 0.46, 0.57, 0.68, 0.79, 0.9, 1.01, 1.12];
-      for (let i = 0; i < marks.length; i++) {
-        if (crossed(marks[i])) {
-          const sx = opp && opp.respawnTimer <= 0 ? opp.x + (Math.random() - 0.5) * 90 : f.x + f.facing * 140;
-          const sy = opp && opp.respawnTimer <= 0 ? opp.y - 36 + (Math.random() - 0.5) * 60 : f.y - 40;
-          this.addSlash({
-            x: sx,
-            y: sy,
-            angle: (i * 1.15) + Math.random() * 0.6,
-            radius: 120 + (i % 2) * 35,
-            arc: 2.6,
-            width: 28,
-            life: 0.24,
-            maxLife: 0.24,
-            style: 'sukuna',
-          });
-          this.emitSound('slash', 1.35);
-          if (opp && opp.respawnTimer <= 0 && Math.abs(opp.x - f.x) < 420 && Math.abs(opp.y - f.y) < 300) {
-            this.applyHit(f, opp, 4, (opp.x >= f.x ? 1 : -1) * 90, -140, 0.32, false, '#ffffff', true);
-          }
-        }
+      if (t < 0.52 && this.state.tick % 2 === 0) {
+        const a = t * 18;
+        this.addParticle({
+          x: f.x + f.facing * 42 + Math.cos(a) * 58,
+          y: f.y - 46 + Math.sin(a) * 58,
+          vx: -Math.cos(a) * 190,
+          vy: -Math.sin(a) * 190,
+          size: 8,
+          color: Math.sin(a) > 0 ? '#f97316' : '#fef08a',
+          alpha: 0.95,
+          life: 0.24,
+          maxLife: 0.24,
+          gravity: 0,
+          kind: 'spark',
+        });
       }
-      // Giant cross-slash finisher
-      if (crossed(1.26)) {
-        const fx = opp && opp.respawnTimer <= 0 ? opp.x : f.x + f.facing * 150;
-        const fy = opp && opp.respawnTimer <= 0 ? opp.y - 40 : f.y - 40;
-        this.addSlash({ x: fx, y: fy, angle: -0.65, radius: 175, arc: 2.9, width: 34, life: 0.34, maxLife: 0.34, style: 'sukuna' });
-        this.addSlash({ x: fx, y: fy, angle: 0.65, radius: 175, arc: 2.9, width: 34, life: 0.34, maxLife: 0.34, style: 'sukuna' });
+      if (crossed(0.56)) {
+        this.emitSound('fire_arrow', 1.5);
         this.state.screenShake = Math.max(this.state.screenShake, 22);
-        this.emitSound('rush_slam', 1.45);
-        if (opp && opp.respawnTimer <= 0 && Math.abs(opp.x - f.x) < 440 && Math.abs(opp.y - f.y) < 320) {
-          this.applyHit(f, opp, 16, (opp.x >= f.x ? 1 : -1) * 1020, -480, 0.58, true, '#ffffff', true);
-          this.state.zoomTarget = { x: opp.x, y: opp.y - 40, strength: 1.2 };
-        }
+        this.state.zoomTarget = { x: f.x + f.facing * 110, y: f.y - 48, strength: 1.0 };
+        this.addFloatingText(f.x, f.y - 110, 'OPEN: FUGA!', '#fb923c', 1.32);
+        this.projectilesPush({
+          id: this.nextId++,
+          ownerId: f.id,
+          character: 'sukuna',
+          kind: 'fire_arrow',
+          x: f.x + f.facing * 72,
+          y: f.y - 46,
+          vx: f.facing * 1120,
+          vy: 0,
+          radius: 44,
+          life: 1.8,
+          maxLife: 1.8,
+          angle: f.facing > 0 ? 0 : Math.PI,
+          hitCounts: {},
+          hitCooldowns: {},
+        });
+        this.spawnHitBurst(f.x + f.facing * 64, f.y - 46, '#f97316', 24, true);
       }
     } else if (f.character === 'yuji') {
       // Dash barrage + colossal Black Flash finisher!
@@ -1664,90 +2010,58 @@ export class GameSimulation {
         }
       }
     } else if (f.character === 'megumi') {
-      // Megumi: Chimera Shadow Garden — erupts Divine Dog, Nue lightning strikes & giant Rabbit Escape!
+      // Megumi: WITH THIS TREASURE I SUMMON... MAHORAGA! (Rogue CPU attacking BOTH Megumi & opponents!)
       f.vx *= Math.pow(0.06, dt);
-      if (t > 0.16 && t < 1.35 && this.state.tick % 4 === 0) {
+      f.vy = Math.min(f.vy, 0) * Math.pow(0.1, dt);
+      if (t > 0.14 && t < 0.72 && this.state.tick % 3 === 0) {
         this.addParticle({
-          x: f.x + (Math.random() - 0.5) * 320,
-          y: f.y - 4,
+          x: f.x + f.facing * 64 + (Math.random() - 0.5) * 140,
+          y: f.y - 6,
           vx: 0,
-          vy: -30,
-          size: 28,
-          color: '#090b10',
+          vy: -60 - Math.random() * 80,
+          size: 32,
+          color: Math.random() > 0.45 ? '#090b10' : '#facc15',
           alpha: 0.9,
-          life: 0.4,
-          maxLife: 0.4,
+          life: 0.36,
+          maxLife: 0.36,
           gravity: 0,
           kind: 'ring',
-          stretch: 160,
+          stretch: 165,
         });
       }
-      if (crossed(0.32)) {
-        // Giant twin Divine Dogs!
-        for (const dir of [-1, 1] as const) {
-          this.projectilesPush({
-            id: this.nextId++,
-            ownerId: f.id,
-            character: 'megumi',
-            kind: 'dog',
-            x: f.x + dir * 48,
-            y: f.y - 30,
-            vx: dir * 820,
-            vy: 0,
-            radius: 44,
-            life: 1.15,
-            maxLife: 1.15,
-            angle: dir > 0 ? 0 : Math.PI,
-            hitCounts: {},
-            hitCooldowns: {},
-          });
-        }
-        this.emitSound('wolf_snap', 1.4);
-      }
-      if (crossed(0.45)) {
-        // Giant swarm of 10 homing Rabbit Escape bunnies!
-        for (let i = 0; i < 10; i++) {
-          const a = -Math.PI * 0.9 + (i / 9) * Math.PI * 0.8;
-          this.projectilesPush({
-            id: this.nextId++,
-            ownerId: f.id,
-            character: 'megumi',
-            kind: 'rabbit',
-            x: f.x + Math.cos(a) * 44,
-            y: f.y - 24,
-            vx: Math.cos(a) * 340,
-            vy: Math.sin(a) * 260,
-            radius: 18,
-            life: 2.3,
-            maxLife: 2.3,
-            angle: Math.cos(a) >= 0 ? 0 : Math.PI,
-            hopPhase: i * 0.7,
-            hitCounts: {},
-            hitCooldowns: {},
-          });
-        }
-        this.emitSound('rabbit_spawn', 1.35);
-      }
-      if (crossed(0.66) || crossed(0.95)) {
-        const dir = crossed(0.66) ? f.facing : (-f.facing as 1 | -1);
-        const targetX = opp && opp.respawnTimer <= 0 ? opp.x : f.x + dir * 160;
-        this.projectilesPush({
-          id: this.nextId++,
-          ownerId: f.id,
-          character: 'megumi',
-          kind: 'nue',
-          x: targetX - dir * 240,
-          y: f.y - 230,
-          vx: dir * 680,
-          vy: 330,
-          radius: 48,
-          life: 1.0,
-          maxLife: 1.0,
-          angle: dir > 0 ? 0.42 : Math.PI - 0.42,
-          hitCounts: {},
-          hitCooldowns: {},
-        });
-        this.emitSound('nue_zap', 1.4);
+      if (crossed(0.55)) {
+        // Replace any previous Mahoraga so arena stays readable
+        this.state.fighters = this.state.fighters.filter((o) => !o.isMahoraga);
+        const mx = f.x + f.facing * 92;
+        const my = f.y;
+        const maho = this.createFighter(
+          this.nextFighterId++,
+          'MAHORAGA',
+          'todo',
+          true,
+          false,
+          mx,
+          my,
+          f.facing,
+          this.state.mode,
+          0
+        );
+        maho.isMahoraga = true;
+        maho.w = 58;
+        maho.h = 98;
+        maho.stocks = 1;
+        maho.maxStocks = 1;
+        maho.hasDomain = false;
+        maho.domainMeter = 0;
+        maho.finalMeter = 0;
+        maho.invulnTimer = 0.55;
+        this.state.fighters.push(maho);
+        this.spawnHitBurst(mx, my - 48, '#facc15', 34, true);
+        this.spawnHitBurst(mx, my - 48, '#090b10', 24, true);
+        this.state.screenShake = Math.max(this.state.screenShake, 26);
+        this.state.zoomTarget = { x: mx, y: my - 56, strength: 1.35 };
+        this.addFloatingText(mx, my - 134, 'MAHORAGA!', '#fde047', 1.45);
+        this.emitSound('boss_spawn', 1.55);
       }
     } else if (f.character === 'nobara') {
       // Nobara: HAIRPIN STORM — rains 8 cursed nails then detonates a colossal Resonance spike!
@@ -1872,29 +2186,46 @@ export class GameSimulation {
         this.state.screenShake = Math.max(this.state.screenShake, 18);
       }
     } else if (f.character === 'hanami') {
-      // Hanami: SOLAR CURSED BEAM — giant emerald energy beam across the stage!
+      // Hanami: SOLAR CURSED BEAM — thick continuous golden-yellow laser beam, supercharged inside Hanami's Domain!
       f.vx *= Math.pow(0.05, dt);
       f.vy = Math.min(f.vy, 0) * Math.pow(0.1, dt);
-      if (crossed(0.45)) {
+      if (crossed(0.42)) {
+        const inOwnDomain = this.state.domains.some(
+          (d) =>
+            d.ownerId === f.id &&
+            d.effect === 'blossom_domain' &&
+            d.startupTimer <= 0 &&
+            Math.hypot(f.x - d.x, f.y - 38 - d.y) <= d.radius
+        );
+        const originX = f.x + f.facing * 26;
+        const originY = f.y - 60;
+        const beamLen = inOwnDomain ? 1320 : 1200;
         this.projectilesPush({
           id: this.nextId++,
           ownerId: f.id,
           character: 'hanami',
           kind: 'flower_beam',
-          x: f.x + f.facing * 80,
-          y: f.y - 44,
-          vx: f.facing * 980,
+          originX,
+          originY,
+          x: originX + f.facing * beamLen,
+          y: originY,
+          vx: f.facing * 1,
           vy: 0,
-          radius: 62,
-          life: 1.2,
-          maxLife: 1.2,
+          radius: inOwnDomain ? 108 : 74,
+          inDomain: inOwnDomain,
+          life: inOwnDomain ? 1.25 : 1.05,
+          maxLife: inOwnDomain ? 1.25 : 1.05,
           angle: f.facing > 0 ? 0 : Math.PI,
           hitCounts: {},
           hitCooldowns: {},
+          tickTimer: 0,
         });
-        this.emitSound('root_erupt', 1.5);
-        this.state.screenShake = Math.max(this.state.screenShake, 20);
-        this.spawnHitBurst(f.x + f.facing * 60, f.y - 44, '#4ade80', 26, true);
+        if (inOwnDomain) {
+          this.addFloatingText(f.x, f.y - 122, 'DOMAIN AMPLIFIED BEAM!', '#fde047', 1.28);
+        }
+        this.emitSound('cannon_beam', inOwnDomain ? 1.7 : 1.55);
+        this.state.screenShake = Math.max(this.state.screenShake, inOwnDomain ? 30 : 22);
+        this.spawnHitBurst(originX, originY, this.getSkinAttackColor(f, '#facc15'), inOwnDomain ? 36 : 26, true);
       }
     } else if (f.character === 'dagon') {
       // Dagon: HORIZON OF THE CAPTIVATING SKANDHA — torrential swarm of 9 snapping shikigami fish + wave!
@@ -1942,69 +2273,104 @@ export class GameSimulation {
         });
       }
     } else if (f.character === 'todo') {
-      // Todo: BOOGIE WOOGIE BLITZ — rapid clap swaps + brutal strikes + final smash slam!
-      f.vx *= Math.pow(0.08, dt);
-      f.vy = Math.min(f.vy, 0) * Math.pow(0.1, dt);
-      const swapMarks = [0.22, 0.5, 0.78, 1.08];
-      for (let i = 0; i < swapMarks.length; i++) {
-        if (crossed(swapMarks[i])) {
-          const target = this.findNearestOpponent(f);
-          this.emitSound('clap', 1.4);
-          if (target) {
-            // Clap shockwave ring at old pos
-            this.addSlash({
+      // Todo: TITAN IMPACT: LEAP SLAM — massive skyward leap followed by a meteoric ground slam!
+      if (crossed(0.06)) {
+        const target = this.findNearestOpponent(f);
+        const dirX = target ? clamp((target.x - f.x) * 1.45, -620, 620) : f.facing * 240;
+        f.facing = dirX >= 0 ? 1 : -1;
+        f.vx = dirX;
+        f.vy = -1080;
+        f.grounded = false;
+        this.emitSound('dash', 1.4);
+        this.spawnDust(f.x, f.y, 10, -f.facing);
+        this.spawnHitBurst(f.x, f.y - 16, '#22d3ee', 18, false);
+        this.addParticle({
+          x: f.x,
+          y: f.y - 12,
+          vx: 0,
+          vy: 0,
+          size: 56,
+          color: '#22d3ee',
+          alpha: 0.9,
+          life: 0.28,
+          maxLife: 0.28,
+          gravity: 0,
+          kind: 'ring',
+        });
+        this.state.screenShake = Math.max(this.state.screenShake, 8);
+      }
+
+      if (t < 0.56) {
+        // Rising leap trail
+        if (this.state.tick % 2 === 0) {
+          this.spawnAfterimage(f, '#22d3ee');
+        }
+        if (t > 0.36) {
+          f.vy *= Math.pow(0.25, dt);
+          f.vx *= Math.pow(0.25, dt);
+        }
+      } else if (!f.moveHitTargets.includes(-999)) {
+        // Brief apex hang then meteoric slam downward!
+        if (crossed(0.56)) {
+          this.emitSound('clap', 1.45);
+          this.addFloatingText(f.x, f.y - 110, 'SLAM!!', '#22d3ee', 1.3);
+        }
+        f.vx *= Math.pow(0.18, dt);
+        f.vy = 1480;
+        if (this.state.tick % 2 === 0) {
+          this.spawnAfterimage(f, '#67e8f9');
+        }
+        // Trigger colossal impact on touching ground or reaching safety fallback mark
+        if ((f.grounded && t >= 0.64) || crossed(1.04)) {
+          f.moveHitTargets.push(-999);
+          f.vx = 0;
+          f.vy = 0;
+          this.state.screenShake = 28;
+          this.state.hitstopTimer = Math.max(this.state.hitstopTimer, 0.16);
+          this.state.zoomTarget = { x: f.x, y: f.y - 36, strength: 1.36 };
+          this.emitSound('rock_break', 1.6);
+          this.emitSound('black_flash', 1.35);
+          this.spawnDust(f.x - 16, f.y, 12, -1);
+          this.spawnDust(f.x + 16, f.y, 12, 1);
+          this.spawnHitBurst(f.x, f.y - 20, '#22d3ee', 34, true);
+          this.spawnHitBurst(f.x, f.y - 18, '#f8fafc', 18, true);
+          this.addSlash({
+            x: f.x,
+            y: f.y - 26,
+            angle: 0,
+            radius: 225,
+            arc: Math.PI * 1.95,
+            width: 34,
+            life: 0.34,
+            maxLife: 0.34,
+            style: 'todo_clap',
+            cross: true,
+          });
+          for (const rr of [95, 165, 240]) {
+            this.addParticle({
               x: f.x,
-              y: f.y - 38,
-              angle: 0,
-              radius: 78,
-              arc: Math.PI * 1.9,
-              width: 14,
-              life: 0.2,
-              maxLife: 0.2,
-              style: 'todo_clap',
+              y: f.y - 12,
+              vx: 0,
+              vy: 0,
+              size: rr,
+              color: rr === 240 ? '#e0f2fe' : '#22d3ee',
+              alpha: 0.92,
+              life: 0.32 + rr * 0.0007,
+              maxLife: 0.32 + rr * 0.0007,
+              gravity: 0,
+              kind: 'ring',
             });
-            const side = i % 2 === 0 ? -1 : 1;
-            const prevX = f.x;
-            const prevY = f.y;
-            if (i === 0) {
-              // True Boogie Woogie swap on first clap!
-              f.x = target.x;
-              f.y = target.y;
-              target.x = prevX;
-              target.y = prevY;
-              this.addFloatingText(f.x, f.y - 102, 'CLAP!', '#22d3ee', 1.35);
-            } else {
-              f.x = target.x + side * 66;
-              f.y = target.y;
-              f.facing = side > 0 ? -1 : 1;
+          }
+          this.addFloatingText(f.x, f.y - 118, 'IMPACT!!', '#22d3ee', 1.55);
+          for (const h of this.getHostiles(f)) {
+            if (Math.hypot(h.x - f.x, h.y - 34 - (f.y - 26)) < 295) {
+              const dir = h.x >= f.x ? 1 : -1;
+              this.applyHit(f, h, 29, dir * 1040, -720, 0.72, true, '#22d3ee', true);
             }
-            const heavy = i === swapMarks.length - 1;
-            this.addSlash({
-              x: target.x,
-              y: target.y - 38,
-              angle: 0,
-              radius: heavy ? 130 : 88,
-              arc: Math.PI * 1.6,
-              width: heavy ? 28 : 16,
-              life: 0.22,
-              maxLife: 0.22,
-              style: 'todo_clap',
-              cross: heavy,
-            });
-            this.applyHit(
-              f,
-              target,
-              heavy ? 18 : 7,
-              heavy ? f.facing * 980 : f.facing * 140,
-              heavy ? -640 : -220,
-              heavy ? 0.65 : 0.3,
-              heavy,
-              '#22d3ee',
-              heavy
-            );
-            this.spawnHitBurst(target.x, target.y - 38, '#22d3ee', heavy ? 24 : 10, heavy);
           }
         }
+      } else {
+        f.vx *= Math.pow(0.05, dt);
       }
     } else if (f.character === 'nanami') {
       // Nanami: OVERTIME 7:3 COLLAPSE — golden ratio cross slashes + shattering Collapse waves!
@@ -2098,7 +2464,7 @@ export class GameSimulation {
           }
         }
       }
-    } else {
+    } else if (f.character === 'yuta') {
       // Yuta: RIKA PURE LOVE BEAM — massive magenta-white laser blast across the arena!
       f.vx *= Math.pow(0.04, dt);
       f.vy = Math.min(f.vy, 0) * Math.pow(0.1, dt);
@@ -2138,6 +2504,110 @@ export class GameSimulation {
         });
         this.spawnHitBurst(f.x + f.facing * 65, f.y - 52, '#e879f9', 30, true);
       }
+    } else {
+      const spec = getNewFighterSpec(f.character);
+      f.vx *= Math.pow(0.05, dt);
+      f.vy = Math.min(f.vy, 0) * Math.pow(0.1, dt);
+      if (!spec) return;
+      if (spec.finalKind === 'jackpot') {
+        if (crossed(0.35)) {
+          f.percent = Math.max(0, f.percent - 40);
+          f.jackpotTimer = 8.0;
+          this.addFloatingText(f.x, f.y - 115, '777 JACKPOT!! -40%', '#10b981', 1.4);
+          this.spawnHitBurst(f.x, f.y - 42, '#10b981', 26, true);
+          this.spawnHitBurst(f.x, f.y - 42, '#facc15', 18, true);
+          this.emitSound('jackpot', 1.5);
+          this.state.screenShake = Math.max(this.state.screenShake, 18);
+          for (const h of this.getHostiles(f)) {
+            if (Math.hypot(h.x - f.x, h.y - 38 - (f.y - 42)) < 270) {
+              const dir = h.x >= f.x ? 1 : -1;
+              this.applyHit(f, h, spec.finalDmg, dir * 920, -490, 0.56, true, '#10b981', true);
+            }
+          }
+        }
+      } else if (spec.finalKind === 'beam') {
+        if (t < 0.44 && this.state.tick % 2 === 0) {
+          this.spawnHitBurst(f.x + f.facing * 32, f.y - 48, spec.accent, 3, false);
+        }
+        if (crossed(0.48)) {
+          this.emitSound(spec.finalSound, 1.5);
+          this.state.screenShake = Math.max(this.state.screenShake, 22);
+          this.projectilesPush({
+            id: this.nextId++,
+            ownerId: f.id,
+            character: f.character,
+            kind: spec.projKind,
+            x: f.x + f.facing * 72,
+            y: f.y - 48,
+            vx: f.facing * 1120,
+            vy: 0,
+            radius: Math.max(58, spec.projRadius * 2.2),
+            life: 1.15,
+            maxLife: 1.15,
+            angle: f.facing > 0 ? 0 : Math.PI,
+            hitCounts: {},
+            hitCooldowns: {},
+          });
+          this.addSlash({
+            x: f.x + f.facing * 60,
+            y: f.y - 48,
+            angle: f.facing > 0 ? 0 : Math.PI,
+            radius: 150,
+            arc: Math.PI * 1.4,
+            width: 30,
+            life: 0.34,
+            maxLife: 0.34,
+            style: spec.slashStyle,
+            cross: true,
+          });
+          this.spawnHitBurst(f.x + f.facing * 64, f.y - 48, spec.accent, 28, true);
+        }
+      } else {
+        // Barrage Final Smash (burst hits + huge finisher)
+        const marks = [0.28, 0.48, 0.68, 0.94];
+        for (let i = 0; i < marks.length; i++) {
+          if (crossed(marks[i])) {
+            const heavy = i === marks.length - 1;
+            const tx = opp && opp.respawnTimer <= 0 ? opp.x : f.x + f.facing * 120;
+            const ty = opp && opp.respawnTimer <= 0 ? opp.y - 38 : f.y - 42;
+            if (Math.hypot(tx - f.x, ty - f.y) < 420) {
+              f.x = clamp(tx - f.facing * 52, -750, 750);
+            }
+            this.addSlash({
+              x: f.x + f.facing * 58,
+              y: f.y - 42,
+              angle: (i - 1.5) * 0.5 + (f.facing > 0 ? 0 : Math.PI),
+              radius: heavy ? 175 : 105,
+              arc: heavy ? 2.9 : 2.1,
+              width: heavy ? 34 : 22,
+              life: heavy ? 0.34 : 0.2,
+              maxLife: heavy ? 0.34 : 0.2,
+              style: spec.slashStyle,
+              cross: heavy,
+            });
+            this.emitSound(heavy ? spec.finalSound : 'hit_heavy', heavy ? 1.45 : 1.15);
+            for (const h of this.getHostiles(f)) {
+              if (Math.hypot(h.x - (f.x + f.facing * 58), h.y - 38 - (f.y - 42)) < (heavy ? 240 : 155)) {
+                this.applyHit(
+                  f,
+                  h,
+                  heavy ? Math.round(spec.finalDmg * 0.62) : 6,
+                  heavy ? f.facing * 1080 : f.facing * 260,
+                  heavy ? -540 : -150,
+                  heavy ? 0.65 : 0.26,
+                  heavy,
+                  spec.accent,
+                  heavy
+                );
+              }
+            }
+            if (heavy) {
+              this.state.screenShake = Math.max(this.state.screenShake, 22);
+              this.spawnHitBurst(f.x + f.facing * 72, f.y - 42, spec.accent, 28, true);
+            }
+          }
+        }
+      }
     }
 
     if (prevT < f.moveDuration && t >= f.moveDuration) {
@@ -2149,6 +2619,10 @@ export class GameSimulation {
   private updateFighter(f: FighterState, opp: FighterState, input: InputState, stage: StageDef, dt: number): void {
     const stats = CHAR_STATS[f.character];
     const syncPrev = (): void => {
+      f.prevLeft = input.left;
+      f.prevRight = input.right;
+      f.prevUp = input.up;
+      f.prevDown = input.down;
       f.prevJump = input.jump;
       f.prevLight = input.light;
       f.prevSpecial = input.special;
@@ -2156,6 +2630,7 @@ export class GameSimulation {
       f.prevGrabLeft = input.grabLeft;
       f.prevGrabRight = input.grabRight;
       f.prevFinalSmash = input.finalSmash;
+      f.prevDomain = input.domain;
     };
 
     // Timers
@@ -2179,7 +2654,39 @@ export class GameSimulation {
     f.jabResetTimer = Math.max(0, f.jabResetTimer - dt);
     if (f.jabResetTimer <= 0) f.jabComboStep = 0;
 
-    // Electric crackle sparks while shocked by Nue
+    // Yuji & Todo Black Flash chance decays if you don't keep landing Black Flashes
+    if ((f.character === 'yuji' || f.character === 'todo') && (f.blackFlashStreak ?? 0) > 0) {
+      f.blackFlashDecayTimer = Math.max(0, (f.blackFlashDecayTimer ?? 0) - dt);
+      if (f.blackFlashDecayTimer <= 0) {
+        const nextStreak = Math.max(0, (f.blackFlashStreak ?? 0) - 1);
+        f.blackFlashStreak = nextStreak;
+        f.blackFlashChance = Math.max(0.22, 0.22 + nextStreak * 0.14);
+        f.blackFlashDecayTimer = nextStreak > 0 ? 3.5 : 0;
+      }
+    }
+
+    // Hakari Jackpot golden healing surge!
+    if ((f.jackpotTimer ?? 0) > 0) {
+      f.jackpotTimer = Math.max(0, (f.jackpotTimer ?? 0) - dt);
+      f.percent = Math.max(0, f.percent - dt * 5.0);
+      if (this.state.tick % 4 === 0) {
+        this.addParticle({
+          x: f.x + (Math.random() - 0.5) * 44,
+          y: f.y - 40 + (Math.random() - 0.5) * 58,
+          vx: (Math.random() - 0.5) * 40,
+          vy: -80 - Math.random() * 60,
+          size: 5 + Math.random() * 3,
+          color: Math.random() > 0.45 ? '#10b981' : '#facc15',
+          alpha: 0.9,
+          life: 0.3,
+          maxLife: 0.3,
+          gravity: 0,
+          kind: 'spark',
+        });
+      }
+    }
+
+    // Electric crackle sparks while shocked by Nue / Infinite Void
     if (f.shockTimer > 0 && this.state.tick % 3 === 0) {
       this.addParticle({
         x: f.x + (Math.random() - 0.5) * 42,
@@ -2218,13 +2725,19 @@ export class GameSimulation {
     f.squashX += (1 - f.squashX) * Math.min(1, dt * 16);
     f.squashY += (1 - f.squashY) * Math.min(1, dt * 16);
 
+    const silenced = this.isSilencedByDomain(f);
+    if (silenced && f.activeMove) {
+      f.activeMove = null;
+    }
+
     const jumpPressed = input.jump && !f.prevJump;
-    const lightPressed = input.light && !f.prevLight;
-    const specialPressed = input.special && !f.prevSpecial;
-    const dodgePressed = input.dodge && !f.prevDodge;
-    const grabLeftPressed = input.grabLeft && !f.prevGrabLeft;
-    const grabRightPressed = input.grabRight && !f.prevGrabRight;
-    const finalSmashPressed = input.finalSmash && !f.prevFinalSmash;
+    const lightPressed = !silenced && input.light && !f.prevLight;
+    const specialPressed = !silenced && input.special && !f.prevSpecial;
+    const dodgePressed = !silenced && input.dodge && !f.prevDodge;
+    const grabLeftPressed = !silenced && input.grabLeft && !f.prevGrabLeft;
+    const grabRightPressed = !silenced && input.grabRight && !f.prevGrabRight;
+    const finalSmashPressed = !silenced && input.finalSmash && !f.prevFinalSmash;
+    const domainPressed = !silenced && input.domain && !f.prevDomain;
 
     // Respawn floating platform
     if (f.respawnTimer > 0) {
@@ -2253,6 +2766,64 @@ export class GameSimulation {
       this.integratePhysics(f, stage, stats, dt, false, false);
       if (f.shieldBreakTimer <= 0) {
         f.shieldHp = 65;
+      }
+      syncPrev();
+      return;
+    }
+
+    // Dagon Up Special Water Bubble Trap (traps enemy floating for 1s, then POPS!)
+    if ((f.bubbleTrappedTimer ?? 0) > 0) {
+      this.releaseGrabPair(f);
+      f.bubbleTrappedTimer = Math.max(0, (f.bubbleTrappedTimer ?? 0) - dt);
+      f.activeMove = null;
+      f.rush = null;
+      f.vx *= Math.pow(0.06, dt);
+      f.vy = Math.sin(this.state.tick * 0.25 + f.id) * 24 - 16;
+      f.y += f.vy * dt;
+      f.grounded = false;
+      f.pose = 'hitstun';
+      if (this.state.tick % 4 === 0) {
+        this.addParticle({
+          x: f.x + (Math.random() - 0.5) * 34,
+          y: f.y - 38 + (Math.random() - 0.5) * 34,
+          vx: (Math.random() - 0.5) * 30,
+          vy: -55 - Math.random() * 45,
+          size: 5 + Math.random() * 4,
+          color: '#bae6fd',
+          alpha: 0.85,
+          life: 0.28,
+          maxLife: 0.28,
+          gravity: -40,
+          kind: 'ring',
+          stretch: 12,
+        });
+      }
+      if (f.bubbleTrappedTimer <= 0) {
+        const bubbleOwner = this.findFighterById(f.bubbleTrappedBy ?? null);
+        f.bubbleTrappedBy = null;
+        this.spawnHitBurst(f.x, f.y - 38, '#38bdf8', 22, true);
+        this.addParticle({
+          x: f.x,
+          y: f.y - 38,
+          vx: 0,
+          vy: 0,
+          size: 46,
+          color: '#bae6fd',
+          alpha: 0.95,
+          life: 0.26,
+          maxLife: 0.26,
+          gravity: 0,
+          kind: 'ring',
+          stretch: 128,
+        });
+        this.emitSound('wave_crash', 1.25);
+        this.addFloatingText(f.x, f.y - 102, 'POP!', '#7dd3fc', 1.15);
+        if (bubbleOwner) {
+          const dir = f.x >= bubbleOwner.x ? 1 : -1;
+          this.applyHit(bubbleOwner, f, 10, dir * 320, -640, 0.36, true, '#38bdf8', true);
+        } else {
+          f.vy = -520;
+        }
       }
       syncPrev();
       return;
@@ -2304,14 +2875,18 @@ export class GameSimulation {
           this.emitSound('grab_pummel', 1.05);
         }
 
-        // Directional Throw or automatic throw after 2.0 seconds!
-        if (input.up) {
+        // Directional Throw ONLY on a fresh key press (waits if a movement key was already held during grab!)
+        const upFresh = input.up && !f.prevUp;
+        const downFresh = input.down && !f.prevDown;
+        const leftFresh = input.left && !f.prevLeft;
+        const rightFresh = input.right && !f.prevRight;
+        if (upFresh) {
           this.executeThrow(f, held, 'up');
-        } else if (input.down) {
+        } else if (downFresh) {
           this.executeThrow(f, held, 'down');
-        } else if (input.left) {
+        } else if (leftFresh) {
           this.executeThrow(f, held, 'left');
-        } else if (input.right) {
+        } else if (rightFresh) {
           this.executeThrow(f, held, 'right');
         } else if (f.grabHoldTimer >= 2.0) {
           this.executeThrow(f, held, f.facing > 0 ? 'right' : 'left');
@@ -2411,25 +2986,27 @@ export class GameSimulation {
       return;
     }
 
-    // Trigger Dodge
+    // Trigger Evade (Shift) — 20-second cooldown!
     if (dodgePressed && f.dodgeCooldown <= 0 && !f.activeMove) {
-      f.dodgeTimer = 0.22;
-      f.dodgeCooldown = 0.55;
-      f.invulnTimer = 0.26;
+      f.dodgeTimer = 0.28;
+      f.dodgeCooldown = 20.0;
+      f.invulnTimer = 0.34;
       // Grant immediate Lapse: Blue escape immunity!
-      f.blueEscapeImmunity = 0.95;
+      f.blueEscapeImmunity = 1.1;
       f.bluePullCount = 0;
       const dirX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
       const dirY = (input.down ? 1 : 0) - (input.up ? 1 : 0);
       if (dirX !== 0 || dirY !== 0) {
         const len = Math.hypot(dirX, dirY);
-        f.vx = (dirX / len) * 680;
-        f.vy = (dirY / len) * (f.grounded ? 0 : 480);
+        f.vx = (dirX / len) * 720;
+        f.vy = (dirY / len) * (f.grounded ? 0 : 500);
       } else {
-        f.vx = f.facing * (f.grounded ? 600 : 0);
-        f.vy = f.grounded ? 0 : -120;
+        f.vx = f.facing * (f.grounded ? 640 : 0);
+        f.vy = f.grounded ? 0 : -140;
       }
-      this.emitSound('dodge');
+      this.emitSound('dodge', 1.2);
+      this.addFloatingText(f.x, f.y - 98, 'EVADE', '#38bdf8', 1.1);
+      this.spawnHitBurst(f.x, f.y - 38, '#38bdf8', 10, false);
       this.spawnDust(f.x, f.y, 4, -f.facing);
       syncPrev();
       return;
@@ -2443,8 +3020,15 @@ export class GameSimulation {
       return;
     }
 
-    // Trigger Final Smash (G) when meter bar is FULL (100%) — human players only!
-    if (!f.isBot && finalSmashPressed && f.finalMeter >= 100 && !f.activeMove) {
+    // Trigger Domain Expansion (T) when fighter HAS a Domain and Domain meter is FULL (humans AND CPUs!)
+    if (domainPressed && f.hasDomain && f.domainMeter >= 100 && !f.activeMove) {
+      this.tryCastDomain(f);
+      syncPrev();
+      return;
+    }
+
+    // Trigger Final Smash (G) when meter bar is FULL (100%) — humans AND CPUs!
+    if (finalSmashPressed && f.finalMeter >= 100 && !f.activeMove) {
       this.startFinalSmash(f);
       syncPrev();
       return;
@@ -2495,7 +3079,7 @@ export class GameSimulation {
     }
 
     // Hold R to Block (Smash Bros-style shrinking shield bubble!)
-    if (input.block && f.grounded && f.shieldHp > 0) {
+    if (!silenced && input.block && f.grounded && f.shieldHp > 0) {
       f.shielding = true;
       f.pose = 'block';
       f.vx *= Math.pow(0.06, dt);
@@ -2544,9 +3128,10 @@ export class GameSimulation {
       else f.vx -= Math.sign(f.vx) * friction * dt;
     }
 
-    // Drop through pass-through platform
+    // Drop through pass-through platform (including Hanami temporary root bridges/branches!)
     if (f.grounded && input.down && f.dropThroughTimer <= 0) {
-      for (const p of stage.platforms) {
+      const allPlats = [...stage.platforms, ...this.state.tempPlatforms];
+      for (const p of allPlats) {
         if (p.passthrough && Math.abs(f.y - p.y) < 6 && f.x >= p.x - 10 && f.x <= p.x + p.w + 10) {
           f.dropThroughTimer = 0.25;
           f.grounded = false;
@@ -2634,7 +3219,8 @@ export class GameSimulation {
     const wasGrounded = f.grounded;
     f.grounded = false;
 
-    for (const p of stage.platforms) {
+    const allPlats = [...stage.platforms, ...this.state.tempPlatforms];
+    for (const p of allPlats) {
       if (p.passthrough && f.dropThroughTimer > 0) continue;
 
       const withinX = f.x + 15 >= p.x && f.x - 15 <= p.x + p.w;
@@ -2722,6 +3308,21 @@ export class GameSimulation {
     }
   }
 
+  private isTooCloseToVoid(f: FighterState, stage: StageDef): boolean {
+    const { minX, maxX } = getStageOuterBounds(stage);
+    const b = stage.blastBounds;
+    // Block when close to the horizontal or bottom void blast zones
+    if (f.y > b.bottom - 340) return true;
+    if (f.x < b.left + 260 || f.x > b.right - 260) return true;
+    const under = isOverWalkableGround(f.x, f.y, stage, this.state.tempPlatforms, -10);
+    if (!f.grounded && !under) {
+      // Outside the outer ledges or falling/low over an open void gap
+      if (f.x < minX - 18 || f.x > maxX + 18) return true;
+      if (f.vy > 80 || f.y > 70) return true;
+    }
+    return false;
+  }
+
   private startSpecialAttack(f: FighterState, input: InputState): void {
     const dirX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
     if (dirX !== 0) f.facing = dirX > 0 ? 1 : -1;
@@ -2766,6 +3367,13 @@ export class GameSimulation {
     } else {
       if (move === 'sspecial' && f.specialCooldown > 0) return;
       if (move === 'dspecial' && f.rushCooldown > 0) return;
+    }
+
+    // Todo Boogie Woogie void safety: cannot activate when about to fall in / close to the void
+    if (f.character === 'todo' && move === 'nspecial' && this.isTooCloseToVoid(f, STAGES[this.state.stageId])) {
+      this.emitSound('upspecial_spent', 0.9);
+      this.addFloatingText(f.x, f.y - 96, 'TOO CLOSE TO VOID!', '#94a3b8', 0.95);
+      return;
     }
 
     // Mark Up Special spent immediately upon use
@@ -2829,9 +3437,10 @@ export class GameSimulation {
         f.moveDuration = 0.32;
         this.emitSound('slash', 1.35);
       } else if (move === 'uspecial') {
-        f.moveDuration = 0.36;
-        f.vy = -860;
-        f.vx = f.facing * 250;
+        f.moveDuration = 0.56;
+        f.dragHitTimers = {};
+        f.vy = -880;
+        f.vx = f.facing * 260;
         f.grounded = false;
         f.jumpsLeft = Math.max(0, f.jumpsLeft - 1);
         this.emitSound('slash', 1.3);
@@ -2875,10 +3484,11 @@ export class GameSimulation {
         f.moveDuration = 0.34;
         this.emitSound('wolf_snap', 1.1);
       } else if (move === 'sspecial') {
-        // Nue Swoop
-        f.moveDuration = 0.4;
-        f.specialCooldown = 0.9;
-        this.emitSound('nue_zap', 1.1);
+        // Toad (Gama): shoots out a long elastic tongue that pulls opponents straight in!
+        f.moveDuration = 0.44;
+        f.specialCooldown = 0.95;
+        f.vx = 0;
+        this.emitSound('toad_tongue', 1.25);
       } else if (move === 'uspecial') {
         // Nue Ascent — Nue grabs Megumi and carries him skyward, shocking enemies!
         f.moveDuration = 0.58;
@@ -2933,32 +3543,42 @@ export class GameSimulation {
         f.vx = f.facing * 260;
         this.emitSound('soul_touch', 1.05);
       } else if (move === 'sspecial') {
-        f.moveDuration = 0.4;
+        // 3-bullet burst fired forward from his hands
+        f.moveDuration = 0.44;
         f.specialCooldown = 0.72;
-        this.emitSound('soul_touch', 1.2);
+        f.vx = f.facing * -85;
+        this.emitSound('gunshot', 0.95);
       } else if (move === 'uspecial') {
-        f.moveDuration = 0.36;
-        f.vy = -900;
-        f.vx = f.facing * 255;
+        // Spikey Balloon — inflates into a spiky ball and launches upward dragging foes (0.2s ticks)!
+        f.moveDuration = 0.56;
+        f.dragHitTimers = {};
+        f.vy = -960;
+        f.vx = f.facing * 240;
         f.grounded = false;
         f.jumpsLeft = Math.max(0, f.jumpsLeft - 1);
-        this.emitSound('dash', 1.3);
-        this.spawnHitBurst(f.x, f.y - 26, '#67e8f9', 10, false);
+        this.emitSound('dash', 1.35);
+        this.spawnHitBurst(f.x, f.y - 34, this.getSkinAttackColor(f, '#67e8f9'), 14, true);
+        this.addFloatingText(f.x, f.y - 98, 'SPIKE BALLOON!', this.getSkinAttackColor(f, '#67e8f9'), 0.95);
       } else if (move === 'dspecial') {
-        f.moveDuration = 0.46;
+        // Twin Green & Purple Mallet Slam — slight pop up then heavy downward crash!
+        f.moveDuration = 0.56;
         f.rushCooldown = 1.0;
-        f.vx = 0;
-        this.emitSound('soul_touch', 1.3);
+        f.vy = f.grounded ? -440 : Math.min(f.vy, 140);
+        f.vx = f.facing * 120;
+        this.emitSound('soul_touch', 1.25);
       }
     } else if (f.character === 'jogo') {
       if (move === 'nspecial') {
-        f.moveDuration = 0.36;
-        f.specialCooldown = 0.55;
-        this.emitSound('fire_blast', 1.05);
-      } else if (move === 'sspecial') {
+        // 1-second continuous flame burst in front of Jogo (ticks every 0.1s)
         f.moveDuration = 0.42;
-        f.specialCooldown = 0.78;
-        f.vx = f.facing * 420;
+        f.specialCooldown = 1.15;
+        f.vx = f.facing * -40;
+        this.emitSound('fire_blast', 1.2);
+      } else if (move === 'sspecial') {
+        // Homing Ember Insects that target opponent and explode on impact!
+        f.moveDuration = 0.42;
+        f.specialCooldown = 0.9;
+        f.vx = 0;
         this.emitSound('fire_blast', 1.3);
       } else if (move === 'uspecial') {
         f.moveDuration = 0.38;
@@ -2969,57 +3589,66 @@ export class GameSimulation {
         this.emitSound('fire_blast', 1.25);
         this.spawnHitBurst(f.x, f.y - 16, '#f97316', 14, false);
       } else if (move === 'dspecial') {
-        f.moveDuration = 0.46;
-        f.rushCooldown = 1.1;
+        // 2-second Lava Geyser erupting in front of Jogo, knocking foes upward!
+        f.moveDuration = 0.42;
+        f.rushCooldown = 2.0;
         f.vx = 0;
-        this.emitSound('fire_blast', 1.35);
+        this.emitSound('fire_blast', 1.4);
       }
     } else if (f.character === 'hanami') {
       if (move === 'nspecial') {
+        // Fires 2 wooden ball projectiles forward
         f.moveDuration = 0.36;
-        f.specialCooldown = 0.55;
+        f.specialCooldown = 0.58;
         this.emitSound('root_erupt', 1.05);
       } else if (move === 'sspecial') {
+        // Spawns walkable root bridge forward lasting 5 seconds
         f.moveDuration = 0.42;
-        f.specialCooldown = 0.85;
+        f.specialCooldown = 0.95;
         this.emitSound('root_erupt', 1.25);
       } else if (move === 'uspecial') {
-        f.moveDuration = 0.38;
+        // Spawns a big walkable upward branch of roots lasting 1 second
+        f.moveDuration = 0.42;
         f.vy = -860;
-        f.vx = f.facing * 210;
+        f.vx = f.facing * 190;
         f.grounded = false;
         f.jumpsLeft = Math.max(0, f.jumpsLeft - 1);
         this.emitSound('root_erupt', 1.2);
         this.spawnHitBurst(f.x, f.y - 20, '#4ade80', 12, false);
       } else if (move === 'dspecial') {
+        // Spawns an ambush root spike directly underneath the nearest opponent
         f.moveDuration = 0.46;
-        f.rushCooldown = 1.1;
+        f.rushCooldown = 1.15;
         f.vx = 0;
         this.emitSound('root_erupt', 1.35);
       }
     } else if (f.character === 'dagon') {
-      // Dagon
+      // Dagon (Reworked: NSpecial kept as Tidal Wave)
       if (move === 'nspecial') {
         f.moveDuration = 0.36;
         f.specialCooldown = 0.65;
         this.emitSound('water_surge', 1.15);
       } else if (move === 'sspecial') {
-        f.moveDuration = 0.4;
-        f.specialCooldown = 0.8;
-        this.emitSound('water_surge', 1.2);
+        // Water Suction Vortex from forward!
+        f.moveDuration = 0.95;
+        f.specialCooldown = 1.15;
+        f.vx = 0;
+        this.emitSound('water_surge', 1.28);
       } else if (move === 'uspecial') {
-        f.moveDuration = 0.38;
+        // Launches Dagon up + spawns a Water Bubble that traps enemies for 1s then pops!
+        f.moveDuration = 0.42;
         f.vy = -885;
-        f.vx = f.facing * 240;
+        f.vx = f.facing * 220;
         f.grounded = false;
         f.jumpsLeft = Math.max(0, f.jumpsLeft - 1);
         this.emitSound('water_surge', 1.3);
         this.spawnHitBurst(f.x, f.y - 18, '#38bdf8', 14, false);
       } else if (move === 'dspecial') {
-        f.moveDuration = 0.44;
-        f.rushCooldown = 1.05;
+        // Overhead crashing water slam!
+        f.moveDuration = 0.5;
+        f.rushCooldown = 1.1;
         f.vx = 0;
-        this.emitSound('wave_crash', 1.35);
+        this.emitSound('wave_crash', 1.4);
       }
     } else if (f.character === 'todo') {
       // Aoi Todo — BOOGIE WOOGIE!
@@ -3029,8 +3658,8 @@ export class GameSimulation {
         this.emitSound('clap', 1.45);
       } else if (move === 'sspecial') {
         f.moveDuration = 0.42;
-        f.specialCooldown = 0.75;
-        f.vx = f.facing * 520;
+        f.specialCooldown = 0.78;
+        f.vx = f.facing * 320;
         this.emitSound('dash', 1.25);
       } else if (move === 'uspecial') {
         f.moveDuration = 0.38;
@@ -3041,10 +3670,10 @@ export class GameSimulation {
         this.emitSound('dash', 1.25);
         this.spawnHitBurst(f.x, f.y - 22, '#22d3ee', 12, false);
       } else if (move === 'dspecial') {
-        f.moveDuration = 0.44;
-        f.rushCooldown = 0.95;
-        f.vx = 0;
-        this.emitSound('clap', 1.35);
+        f.moveDuration = 0.34;
+        f.rushCooldown = 0.72;
+        f.vx = f.facing * -60;
+        this.emitSound('rock_throw', 1.35);
       }
     } else if (f.character === 'nanami') {
       // Kento Nanami — 7:3 Ratio Technique
@@ -3096,7 +3725,7 @@ export class GameSimulation {
         f.vx = 0;
         this.emitSound('blade_clang', 1.35);
       }
-    } else {
+    } else if (f.character === 'yuta') {
       // Yuta Okkotsu (with Rika!)
       if (move === 'nspecial') {
         f.moveDuration = 0.38;
@@ -3120,6 +3749,31 @@ export class GameSimulation {
         f.rushCooldown = 1.25;
         f.vx = 0;
         this.emitSound('cursed_speech', 1.35);
+      }
+    } else {
+      const spec = getNewFighterSpec(f.character);
+      if (move === 'nspecial') {
+        f.moveDuration = 0.36;
+        f.specialCooldown = 0.56;
+        if (spec) this.emitSound(spec.projSound, 1.15);
+      } else if (move === 'sspecial') {
+        f.moveDuration = 0.38;
+        f.specialCooldown = 0.74;
+        f.vx = f.facing * (spec?.rushSpeed ?? 540);
+        this.emitSound(spec?.projSound ?? 'dash', 1.2);
+      } else if (move === 'uspecial') {
+        f.moveDuration = 0.38;
+        f.vy = -920;
+        f.vx = f.facing * 265;
+        f.grounded = false;
+        f.jumpsLeft = Math.max(0, f.jumpsLeft - 1);
+        this.emitSound('dash', 1.15);
+        this.spawnHitBurst(f.x, f.y - 26, spec?.accent ?? '#38bdf8', 12, false);
+      } else if (move === 'dspecial') {
+        f.moveDuration = 0.46;
+        f.rushCooldown = 1.15;
+        f.vx = 0;
+        this.emitSound(spec?.dspecStun ? 'cursed_speech' : (spec?.projSound ?? 'hit_heavy'), 1.3);
       }
     }
   }
@@ -3333,7 +3987,9 @@ export class GameSimulation {
       ? 'nanami_ratio'
       : f.character === 'maki'
       ? 'maki_steel'
-      : 'yuta_love';
+      : f.character === 'yuta'
+      ? 'yuta_love'
+      : getNewFighterSpec(f.character)?.slashStyle ?? 'neutral';
     const move = f.activeMove!;
     const crossed = (mark: number) => prevT < mark && t >= mark;
 
@@ -3595,21 +4251,48 @@ export class GameSimulation {
           });
         }
       } else if (move === 'uspecial') {
+        // Dragging multi-hit spinning slash hitbox — ticks every 0.2s for the full duration!
         if (this.state.tick % 2 === 0) {
           this.addSlash({
             x: f.x,
             y: f.y - 42,
             angle: f.moveTimer * 18,
-            radius: 62,
-            arc: 2.3,
-            width: 16,
-            life: 0.15,
-            maxLife: 0.15,
+            radius: 66,
+            arc: 2.35,
+            width: 17,
+            life: 0.16,
+            maxLife: 0.16,
             style: 'sukuna',
           });
         }
-        if (t <= 0.24 && !f.moveHitTargets.includes(opp.id)) {
-          this.checkMeleeHit(f, opp, 0, -44, 68, 74, 9, f.facing * 200, -680, 0.34, false);
+        const timers = (f.dragHitTimers ??= {});
+        for (const key of Object.keys(timers)) {
+          const k = Number(key);
+          timers[k] = Math.max(0, timers[k] - dt);
+        }
+        const isLast = t >= f.moveDuration - 0.08;
+        for (const h of this.getHostiles(f)) {
+          if (h.respawnTimer > 0 || h.invulnTimer > 0) continue;
+          if (Math.hypot(h.x - f.x, h.y - 38 - (f.y - 42)) < 78) {
+            if ((timers[h.id] ?? 0) <= 0) {
+              timers[h.id] = 0.2;
+              this.applyHit(
+                f,
+                h,
+                isLast ? 7 : 3.2,
+                isLast ? f.facing * 260 : (f.x + f.facing * 22 - h.x) * 4,
+                isLast ? -720 : Math.min(-240, f.vy * 0.72),
+                isLast ? 0.4 : 0.22,
+                isLast,
+                this.getSkinAttackColor(f, '#ffffff')
+              );
+              this.emitSound('slash', 1.0);
+            } else {
+              // Drag smoothly upward alongside Sukuna between 0.2s hits!
+              h.x += (f.x + f.facing * 22 - h.x) * Math.min(1, dt * 8);
+              h.y += (f.y - 8 - h.y) * Math.min(1, dt * 6);
+            }
+          }
         }
       } else if (move === 'dspecial') {
         if (crossed(0.14)) {
@@ -3678,6 +4361,7 @@ export class GameSimulation {
               const streak = (f.blackFlashStreak ?? 0) + 1;
               f.blackFlashStreak = streak;
               f.blackFlashChance = Math.min(0.85, 0.22 + streak * 0.14);
+              f.blackFlashDecayTimer = 5.5;
               const nextPct = Math.round(f.blackFlashChance * 100);
               this.state.hitstopTimer = 0.15;
               this.state.screenShake = 20;
@@ -3701,6 +4385,11 @@ export class GameSimulation {
           } else {
             const hit = this.checkMeleeHit(f, opp, f.facing * 58, -42, 68, 56, 8, f.facing * 380, -250, 0.28, false);
             if (hit) {
+              // Missed Black Flash roll: drop streak & chance toward baseline!
+              const nextStreak = Math.max(0, (f.blackFlashStreak ?? 0) - 1);
+              f.blackFlashStreak = nextStreak;
+              f.blackFlashChance = Math.max(0.22, 0.22 + nextStreak * 0.14);
+              f.blackFlashDecayTimer = nextStreak > 0 ? 4.0 : 0;
               opp.delayedHitTimer = 0.26;
               opp.delayedHitBy = f.id;
               this.addSlash({
@@ -3775,24 +4464,41 @@ export class GameSimulation {
           });
         }
       } else if (move === 'sspecial') {
-        // Nue Swoop electrified shadow owl
-        if (crossed(0.13)) {
-          this.projectilesPush({
+        // MEGUMI: Toad (Gama) — shoots elastic tongue forward to latch and pull enemies RIGHT IN!
+        if (crossed(0.1)) {
+          const maxReach = 340;
+          const originX = f.x + f.facing * 42;
+          const originY = f.y - 34;
+          let latchedTarget: FighterState | null = null;
+          let bestDist = maxReach;
+          for (const h of this.getHostiles(f)) {
+            const dx = (h.x - originX) * f.facing;
+            const dy = Math.abs(h.y - 38 - originY);
+            if (dx > -10 && dx <= maxReach && dy <= 72 && dx < bestDist) {
+              bestDist = dx;
+              latchedTarget = h;
+            }
+          }
+          const tipX = latchedTarget ? latchedTarget.x : originX + f.facing * maxReach;
+          const tipY = latchedTarget ? latchedTarget.y - 38 : originY;
+          this.state.toadTongues.push({
             id: this.nextId++,
             ownerId: f.id,
-            character: 'megumi',
-            kind: 'nue',
-            x: f.x + f.facing * 56,
-            y: f.y - 108,
-            vx: f.facing * 620,
-            vy: 145,
-            radius: 38,
-            life: 0.78,
-            maxLife: 0.78,
-            angle: f.facing > 0 ? 0.22 : Math.PI - 0.22,
-            hitCounts: {},
-            hitCooldowns: {},
+            facing: f.facing,
+            originX,
+            originY,
+            tipX,
+            tipY,
+            targetId: latchedTarget ? latchedTarget.id : null,
+            life: 0.36,
+            maxLife: 0.36,
           });
+          if (latchedTarget) {
+            this.applyHit(f, latchedTarget, 6, -f.facing * 440, -190, 0.42, false, '#4ade80');
+            this.addFloatingText(latchedTarget.x, latchedTarget.y - 98, 'TOAD PULL!', '#4ade80', 1.12);
+            this.spawnHitBurst(latchedTarget.x, latchedTarget.y - 38, '#f472b6', 12, false);
+          }
+          this.emitSound('toad_tongue', 1.25);
         }
       } else if (move === 'uspecial') {
         // Nue carries Megumi up and shocks anyone who touches Nue!
@@ -3978,110 +4684,258 @@ export class GameSimulation {
       // MAHITO: Idle Transfiguration
       if (move === 'nspecial') {
         if (crossed(0.1)) {
-          this.addSlash({
-            x: f.x + f.facing * 68,
-            y: f.y - 42,
-            angle: f.facing > 0 ? 0 : Math.PI,
-            radius: 92,
-            arc: 1.4,
-            width: 18,
-            life: 0.2,
-            maxLife: 0.2,
-            style: 'mahito_soul',
-          });
+          if ((f.transfigureMeter ?? 0) >= 100) {
+            // SOUL STOCK FULL -> Summon a FULL-CPU Transfigured Human fighter (persists until knocked out!)
+            f.transfigureMeter = 0;
+            const spawnX = f.x + f.facing * 58;
+            const spawnY = f.y;
+            const mutant = this.createFighter(
+              this.nextFighterId++,
+              'Mutant',
+              'mahito',
+              true,
+              false,
+              spawnX,
+              spawnY,
+              f.facing,
+              this.state.mode,
+              f.team
+            );
+            mutant.isTransfiguredHuman = true;
+            mutant.summonOwnerId = f.id;
+            mutant.stocks = 1;
+            mutant.maxStocks = 1;
+            mutant.hasDomain = false;
+            mutant.domainMeter = 0;
+            mutant.finalMeter = 0;
+            mutant.invulnTimer = 0.45;
+            mutant.vx = f.facing * 220;
+            mutant.vy = -210;
+            mutant.grounded = false;
+            this.state.fighters.push(mutant);
+            this.spawnHitBurst(spawnX, spawnY - 38, this.getSkinAttackColor(f, '#67e8f9'), 18, true);
+            this.addFloatingText(f.x, f.y - 102, 'TRANSFIGURED HUMAN!', '#67e8f9', 1.15);
+            this.emitSound('soul_touch', 1.4);
+          } else {
+            // Not full yet — quick Soul Lash poke that builds the Soul Stock bar!
+            this.addSlash({
+              x: f.x + f.facing * 68,
+              y: f.y - 42,
+              angle: f.facing > 0 ? 0 : Math.PI,
+              radius: 92,
+              arc: 1.4,
+              width: 18,
+              life: 0.2,
+              maxLife: 0.2,
+              style: 'mahito_soul',
+            });
+          }
         }
-        if (t >= 0.09 && t <= 0.24 && !f.moveHitTargets.includes(opp.id)) {
+        if (t >= 0.09 && t <= 0.24 && (f.transfigureMeter ?? 0) < 100 && !f.moveHitTargets.includes(opp.id)) {
           this.checkMeleeHit(f, opp, f.facing * 68, -42, 82, 50, 10, f.facing * 520, -280, 0.34, true);
         }
       } else if (move === 'sspecial') {
-        if (crossed(0.14)) {
-          this.projectilesPush({
-            id: this.nextId++,
-            ownerId: f.id,
-            character: 'mahito',
-            kind: 'transfigure',
-            x: f.x + f.facing * 48,
-            y: f.y - 40,
-            vx: f.facing * 790,
-            vy: 0,
-            radius: 22,
-            life: 1.0,
-            maxLife: 1.0,
-            angle: f.facing > 0 ? 0 : Math.PI,
-            hitCounts: {},
-            hitCooldowns: {},
-          });
+        // Shoot 3 high-speed stitched soul bullets forward from his hands!
+        const shots: [number, number, number][] = [
+          [0.07, -46, -42],
+          [0.17, -40, 0],
+          [0.27, -34, 42],
+        ];
+        for (const [m, yOff, vy] of shots) {
+          if (crossed(m)) {
+            const muzzleX = f.x + f.facing * 46;
+            const muzzleY = f.y + yOff;
+            this.projectilesPush({
+              id: this.nextId++,
+              ownerId: f.id,
+              character: 'mahito',
+              kind: 'transfigure',
+              x: muzzleX,
+              y: muzzleY,
+              vx: f.facing * 920,
+              vy,
+              radius: 16,
+              life: 0.95,
+              maxLife: 0.95,
+              angle: Math.atan2(vy, f.facing * 920),
+              hitCounts: {},
+              hitCooldowns: {},
+            });
+            this.spawnHitBurst(muzzleX, muzzleY, '#67e8f9', 6, false);
+            this.addParticle({
+              x: muzzleX,
+              y: muzzleY,
+              vx: 0,
+              vy: 0,
+              size: 12,
+              color: '#e0f2fe',
+              alpha: 0.85,
+              life: 0.14,
+              maxLife: 0.14,
+              gravity: 0,
+              kind: 'ring',
+              stretch: 42,
+            });
+            this.emitSound('gunshot', 0.9);
+          }
         }
       } else if (move === 'uspecial') {
-        if (this.state.tick % 2 === 0) this.spawnAfterimage(f, '#67e8f9');
-        if (t <= 0.26 && !f.moveHitTargets.includes(opp.id)) {
-          this.checkMeleeHit(f, opp, f.facing * 12, -52, 62, 66, 9, f.facing * 200, -670, 0.34, false);
+        // Spikey Balloon upward launch with spiky hitbox & airy rings
+        if (this.state.tick % 2 === 0) {
+          this.spawnAfterimage(f, '#67e8f9');
+          this.addParticle({
+            x: f.x + (Math.random() - 0.5) * 32,
+            y: f.y - 12,
+            vx: (Math.random() - 0.5) * 90,
+            vy: 140 + Math.random() * 120,
+            size: 6 + Math.random() * 5,
+            color: Math.random() > 0.4 ? '#bae6fd' : '#67e8f9',
+            alpha: 0.72,
+            life: 0.28,
+            maxLife: 0.28,
+            gravity: -60,
+            kind: 'smoke',
+          });
         }
-      } else if (move === 'dspecial') {
-        if (crossed(0.18)) {
-          this.addSlash({
+        if (crossed(0.14)) {
+          this.addParticle({
             x: f.x,
-            y: f.y - 40,
-            angle: 0,
-            radius: 120,
-            arc: Math.PI * 1.9,
-            width: 22,
+            y: f.y - 38,
+            vx: 0,
+            vy: 0,
+            size: 32,
+            color: '#67e8f9',
+            alpha: 0.8,
             life: 0.24,
             maxLife: 0.24,
-            style: 'mahito_soul',
-            cross: true,
+            gravity: 0,
+            kind: 'ring',
+            stretch: 92,
           });
-          this.spawnHitBurst(f.x, f.y - 40, '#67e8f9', 18, true);
-          for (const h of this.getHostiles(f)) {
-            if (Math.hypot(h.x - f.x, h.y - f.y) < 135) {
+        }
+        // Dragging multi-hit spiky balloon hitbox — ticks every 0.2s for the full duration!
+        const timers = (f.dragHitTimers ??= {});
+        for (const key of Object.keys(timers)) {
+          const k = Number(key);
+          timers[k] = Math.max(0, timers[k] - dt);
+        }
+        const isLast = t >= f.moveDuration - 0.08;
+        const mColor = this.getSkinAttackColor(f, '#67e8f9');
+        for (const h of this.getHostiles(f)) {
+          if (h.respawnTimer > 0 || h.invulnTimer > 0) continue;
+          if (Math.hypot(h.x - f.x, h.y - 34 - (f.y - 44)) < 76) {
+            if ((timers[h.id] ?? 0) <= 0) {
+              timers[h.id] = 0.2;
               const dir = h.x >= f.x ? 1 : -1;
-              this.applyHit(f, h, 14, dir * 640, -420, 0.56, true, '#67e8f9');
-              this.addFloatingText(h.x, h.y - 98, 'SOUL TOUCH', '#67e8f9', 1.05);
+              this.applyHit(
+                f,
+                h,
+                isLast ? 7 : 3.2,
+                isLast ? dir * 280 : (f.x - h.x) * 4,
+                isLast ? -740 : Math.min(-260, f.vy * 0.72),
+                isLast ? 0.4 : 0.22,
+                isLast,
+                mColor
+              );
+              this.emitSound('soul_touch', 0.9);
+            } else {
+              // Drag upward with Mahito's spiky balloon between 0.2s hits!
+              h.x += (f.x - h.x) * Math.min(1, dt * 8);
+              h.y += (f.y - 10 - h.y) * Math.min(1, dt * 6);
+            }
+          }
+        }
+      } else if (move === 'dspecial') {
+        // Twin Green & Purple Mallets slamming downward!
+        if (t >= 0.14 && t < 0.34) {
+          f.vy = Math.max(f.vy, 900);
+          if (this.state.tick % 2 === 0) {
+            this.spawnAfterimage(f, t % 0.04 < 0.02 ? '#22c55e' : '#a855f7');
+          }
+        }
+        if (crossed(0.32)) {
+          this.addSlash({
+            x: f.x + f.facing * 26,
+            y: f.y - 26,
+            angle: f.facing > 0 ? Math.PI * 0.15 : Math.PI * 0.85,
+            radius: 132,
+            arc: Math.PI * 1.45,
+            width: 24,
+            life: 0.24,
+            maxLife: 0.24,
+            style: 'hanami_root',
+          });
+          this.addSlash({
+            x: f.x - f.facing * 26,
+            y: f.y - 26,
+            angle: f.facing > 0 ? Math.PI * 0.85 : Math.PI * 0.15,
+            radius: 132,
+            arc: Math.PI * 1.45,
+            width: 24,
+            life: 0.24,
+            maxLife: 0.24,
+            style: 'spirit_violet',
+          });
+          this.spawnHitBurst(f.x - 24, f.y - 12, '#22c55e', 14, true);
+          this.spawnHitBurst(f.x + 24, f.y - 12, '#a855f7', 14, true);
+          this.state.screenShake = Math.max(this.state.screenShake, 14);
+          this.emitSound('hit_heavy', 1.35);
+          for (const h of this.getHostiles(f)) {
+            if (Math.hypot(h.x - f.x, h.y - f.y) < 150) {
+              const dir = h.x >= f.x ? 1 : -1;
+              this.applyHit(f, h, 15, dir * 680, -490, 0.54, true, '#a855f7');
+              this.addFloatingText(h.x, h.y - 98, 'MALLET SLAM!', '#4ade80', 1.08);
             }
           }
         }
       }
     } else if (f.character === 'jogo') {
-      // JOGO: Disaster Flames
+      // JOGO: Disaster Flames (Reworked!)
       if (move === 'nspecial') {
-        for (const [m, vy] of [[0.09, -45], [0.2, 45]] as const) {
+        // Normal Special: Continuous 1-second fire burst right in front of Jogo (0.1s attack interval!)
+        if (crossed(0.1)) {
+          this.projectilesPush({
+            id: this.nextId++,
+            ownerId: f.id,
+            character: 'jogo',
+            kind: 'fire_burst',
+            x: f.x + f.facing * 98,
+            y: f.y - 42,
+            vx: f.facing * 1, // stores facing sign
+            vy: 0,
+            radius: 78,
+            life: 1.0,
+            maxLife: 1.0,
+            angle: f.facing > 0 ? 0 : Math.PI,
+            hitCounts: {},
+            hitCooldowns: {},
+            tickTimer: 0,
+          });
+          this.emitSound('fire_blast', 1.3);
+        }
+      } else if (move === 'sspecial') {
+        // Forward Special: Homing Ember Insects that target opponent and explode on impact!
+        for (const [m, yOff, vy] of [[0.09, -56, -150], [0.22, -32, 120]] as const) {
           if (crossed(m)) {
             this.projectilesPush({
               id: this.nextId++,
               ownerId: f.id,
               character: 'jogo',
               kind: 'ember',
-              x: f.x + f.facing * 46,
-              y: f.y - 44,
-              vx: f.facing * 720,
+              x: f.x + f.facing * 44,
+              y: f.y + yOff,
+              vx: f.facing * 440,
               vy,
-              radius: 18,
-              life: 1.05,
-              maxLife: 1.05,
+              radius: 17,
+              life: 2.8,
+              maxLife: 2.8,
               angle: f.facing > 0 ? 0 : Math.PI,
               hitCounts: {},
               hitCooldowns: {},
+              hopPhase: Math.random() * 6,
             });
+            this.emitSound('fire_blast', 1.0);
           }
-        }
-      } else if (move === 'sspecial') {
-        if (crossed(0.14)) {
-          this.addSlash({
-            x: f.x + f.facing * 56,
-            y: f.y - 40,
-            angle: f.facing > 0 ? 0 : Math.PI,
-            radius: 112,
-            arc: 2.2,
-            width: 26,
-            life: 0.24,
-            maxLife: 0.24,
-            style: 'jogo_fire',
-          });
-          this.spawnHitBurst(f.x + f.facing * 56, f.y - 40, '#f97316', 18, true);
-          this.state.screenShake = Math.max(this.state.screenShake, 8);
-        }
-        if (t >= 0.12 && t <= 0.28 && !f.moveHitTargets.includes(opp.id)) {
-          this.checkMeleeHit(f, opp, f.facing * 64, -40, 88, 60, 14, f.facing * 790, -390, 0.44, true);
         }
       } else if (move === 'uspecial') {
         if (this.state.tick % 2 === 0) this.spawnHitBurst(f.x, f.y - 6, '#f97316', 3, false);
@@ -4089,106 +4943,175 @@ export class GameSimulation {
           this.checkMeleeHit(f, opp, 0, -48, 66, 70, 10, f.facing * 240, -680, 0.36, true);
         }
       } else if (move === 'dspecial') {
-        if (crossed(0.19)) {
-          const px = f.x + f.facing * 115;
-          const py = f.y - 54;
-          this.addSlash({
+        // Down Special: Spawn a 2-second Lava Geyser in front of Jogo that knocks foes upward!
+        if (crossed(0.16)) {
+          const px = f.x + f.facing * 125;
+          const py = f.y;
+          this.projectilesPush({
+            id: this.nextId++,
+            ownerId: f.id,
+            character: 'jogo',
+            kind: 'lava_geyser',
             x: px,
             y: py,
+            vx: 0,
+            vy: 0,
+            radius: 56,
+            life: 2.0,
+            maxLife: 2.0,
             angle: -Math.PI / 2,
-            radius: 120,
-            arc: 2.4,
-            width: 30,
-            life: 0.28,
-            maxLife: 0.28,
-            style: 'jogo_fire',
-            cross: true,
+            hitCounts: {},
+            hitCooldowns: {},
+            tickTimer: 0,
           });
-          this.spawnHitBurst(px, py, '#f97316', 24, true);
-          this.state.screenShake = Math.max(this.state.screenShake, 12);
-          for (const h of this.getHostiles(f)) {
-            if (Math.abs(h.x - px) < 95 && Math.abs(h.y - f.y) < 130) {
-              this.applyHit(f, h, 15, f.facing * 320, -760, 0.48, true, '#f97316');
-            }
-          }
+          this.spawnHitBurst(px, py - 24, '#f97316', 18, true);
+          this.addFloatingText(px, py - 125, 'LAVA GEYSER!', '#fb923c', 1.05);
+          this.state.screenShake = Math.max(this.state.screenShake, 10);
+          this.emitSound('fire_blast', 1.35);
         }
       }
     } else if (f.character === 'hanami') {
-      // HANAMI: Disaster Plants
+      // HANAMI: Disaster Plants (Reworked)
       if (move === 'nspecial') {
-        for (const [m, vy] of [[0.1, -60], [0.21, 15]] as const) {
+        // Launches 2 tumbling wooden ball projectiles forward!
+        for (const [m, vy, spd] of [[0.08, -75, 620], [0.2, 25, 560]] as const) {
           if (crossed(m)) {
             this.projectilesPush({
               id: this.nextId++,
               ownerId: f.id,
               character: 'hanami',
-              kind: 'root_spike',
-              x: f.x + f.facing * 46,
-              y: f.y - 44,
-              vx: f.facing * 640,
+              kind: 'wood_ball',
+              x: f.x + f.facing * 48,
+              y: f.y - 46,
+              vx: f.facing * spd,
               vy,
-              radius: 17,
-              life: 1.25,
-              maxLife: 1.25,
-              angle: f.facing > 0 ? 0 : Math.PI,
+              radius: 21,
+              life: 1.9,
+              maxLife: 1.9,
+              angle: 0,
               hitCounts: {},
               hitCooldowns: {},
             });
+            this.spawnHitBurst(f.x + f.facing * 46, f.y - 46, '#84cc16', 7, false);
           }
         }
       } else if (move === 'sspecial') {
+        // Spawns walkable gnarled root bridge platforms extending forward for 5 seconds!
         if (crossed(0.14)) {
+          const bridgeW = 240;
+          const bx = f.facing > 0 ? f.x + 28 : f.x - 28 - bridgeW;
+          const by = f.y - 16;
+          this.addTempPlatform({
+            id: `root_bridge_${this.nextId++}`,
+            x: bx,
+            y: by,
+            w: bridgeW,
+            h: 22,
+            passthrough: true,
+            style: 'root',
+            ownerId: f.id,
+            life: 5.0,
+            maxLife: 5.0,
+          });
+          this.spawnHitBurst(bx + bridgeW * 0.5, by, '#4ade80', 16, true);
+          this.addFloatingText(bx + bridgeW * 0.5, by - 26, 'ROOT BRIDGE (5s)', '#86efac', 0.9);
+          for (const h of this.getHostiles(f)) {
+            if (h.x >= bx - 16 && h.x <= bx + bridgeW + 16 && Math.abs(h.y - by) < 62) {
+              this.applyHit(f, h, 8, f.facing * 260, -480, 0.28, false, '#4ade80');
+            }
+          }
+        }
+      } else if (move === 'uspecial') {
+        // Spawns an organic upward root branch reaching ALL THE WAY up to where Hanami is!
+        if (crossed(0.05)) {
+          const branchW = 156;
+          const baseBottom = Math.max(f.y + 180, f.groundY + 120);
+          const bx = f.x - branchW * 0.5;
+          const by = f.y + 4;
+          this.addTempPlatform({
+            id: `root_branch_${this.nextId++}`,
+            x: bx,
+            y: by,
+            w: branchW,
+            h: Math.max(90, baseBottom - by),
+            passthrough: true,
+            style: 'root',
+            ownerId: f.id,
+            life: 1.0,
+            maxLife: 1.0,
+            isBranch: true,
+          });
+          this.spawnHitBurst(f.x, f.y - 20, '#4ade80', 14, true);
+          this.addFloatingText(f.x, f.y - 120, 'ROOT BRANCH!', '#86efac', 0.9);
+        }
+        // Stretch the branch top continuously up to Hanami's exact feet while rising!
+        for (let i = this.state.tempPlatforms.length - 1; i >= 0; i--) {
+          const plat = this.state.tempPlatforms[i];
+          if (plat.isBranch && plat.ownerId === f.id) {
+            const bottom = plat.y + plat.h;
+            const desiredTop = f.y + 4;
+            if (desiredTop < plat.y) {
+              plat.y = desiredTop;
+              plat.h = Math.max(90, bottom - plat.y);
+            }
+            plat.x += (f.x - plat.w * 0.5 - plat.x) * Math.min(1, dt * 7);
+            plat.life = Math.max(plat.life ?? 0, 1.0);
+            break;
+          }
+        }
+        if (this.state.tick % 2 === 0) this.spawnHitBurst(f.x, f.y - 10, '#4ade80', 2, false);
+        if (t <= 0.26 && !f.moveHitTargets.includes(opp.id)) {
+          this.checkMeleeHit(f, opp, 0, -50, 62, 68, 9, f.facing * 180, -680, 0.34, false);
+        }
+      } else if (move === 'dspecial') {
+        // Spawns a piercing root spike directly underneath the nearest opponent!
+        if (crossed(0.18)) {
+          const targetOpp = opp && opp.respawnTimer <= 0 && opp.id !== f.id ? opp : null;
+          const rx = targetOpp ? targetOpp.x : f.x + f.facing * 150;
+          const ry = targetOpp ? targetOpp.y - 8 : f.y - 8;
+          this.addSlash({
+            x: rx,
+            y: ry - 48,
+            angle: -Math.PI / 2,
+            radius: 118,
+            arc: 1.9,
+            width: 28,
+            life: 0.34,
+            maxLife: 0.34,
+            style: 'hanami_root',
+            cross: true,
+          });
+          // Visual rising root spike column underneath opponent
           this.projectilesPush({
             id: this.nextId++,
             ownerId: f.id,
             character: 'hanami',
             kind: 'root_spike',
-            x: f.x + f.facing * 52,
-            y: f.y - 26,
-            vx: f.facing * 540,
-            vy: 0,
+            x: rx,
+            y: ry - 20,
+            vx: 0,
+            vy: -520,
             radius: 34,
-            life: 1.0,
-            maxLife: 1.0,
-            angle: f.facing > 0 ? 0 : Math.PI,
+            life: 0.42,
+            maxLife: 0.42,
+            angle: -Math.PI / 2,
             hitCounts: {},
             hitCooldowns: {},
           });
-          this.spawnHitBurst(f.x + f.facing * 48, f.y - 20, '#4ade80', 12, false);
-        }
-      } else if (move === 'uspecial') {
-        if (this.state.tick % 2 === 0) this.spawnHitBurst(f.x, f.y - 10, '#4ade80', 2, false);
-        if (t <= 0.25 && !f.moveHitTargets.includes(opp.id)) {
-          this.checkMeleeHit(f, opp, 0, -50, 62, 68, 9, f.facing * 180, -680, 0.34, false);
-        }
-      } else if (move === 'dspecial') {
-        if (crossed(0.2)) {
-          const rx = opp && opp.respawnTimer <= 0 && Math.hypot(opp.x - f.x, opp.y - f.y) < 380 ? opp.x : f.x + f.facing * 120;
-          const ry = opp && opp.respawnTimer <= 0 && Math.hypot(opp.x - f.x, opp.y - f.y) < 380 ? opp.y - 36 : f.y - 36;
-          this.addSlash({
-            x: rx,
-            y: ry,
-            angle: -Math.PI / 2,
-            radius: 112,
-            arc: 2.3,
-            width: 26,
-            life: 0.28,
-            maxLife: 0.28,
-            style: 'hanami_root',
-            cross: true,
-          });
-          this.spawnHitBurst(rx, ry, '#4ade80', 20, true);
-          this.state.screenShake = Math.max(this.state.screenShake, 10);
+          this.spawnHitBurst(rx, ry, '#4ade80', 22, true);
+          this.addFloatingText(rx, ry - 118, 'ROOT SPIKE!', '#86efac', 0.95);
+          this.state.screenShake = Math.max(this.state.screenShake, 12);
           for (const h of this.getHostiles(f)) {
-            if (Math.hypot(h.x - rx, h.y - 36 - ry) < 110) {
-              this.applyHit(f, h, 14, (h.x >= f.x ? 1 : -1) * 320, -680, 0.48, true, '#4ade80');
+            if (Math.abs(h.x - rx) < 76 && h.y >= ry - 170 && h.y <= ry + 45) {
+              this.applyHit(f, h, 14, (h.x >= f.x ? 1 : -1) * 240, -740, 0.48, true, '#4ade80');
             }
           }
         }
       }
     } else if (f.character === 'dagon') {
-      // DAGON: Disaster Tides
+      // DAGON: Disaster Tides (Reworked)
       if (move === 'nspecial') {
+        // Kept as-is: surging Tidal Wave!
         if (crossed(0.14)) {
           this.projectilesPush({
             id: this.nextId++,
@@ -4208,62 +5131,86 @@ export class GameSimulation {
           });
         }
       } else if (move === 'sspecial') {
-        const marks = [0.08, 0.16, 0.24];
-        const yOff = [-60, -34, -8];
-        for (let i = 0; i < marks.length; i++) {
-          if (crossed(marks[i])) {
-            this.projectilesPush({
-              id: this.nextId++,
-              ownerId: f.id,
-              character: 'dagon',
-              kind: 'shinigami_fish',
-              x: f.x + f.facing * 46,
-              y: f.y + yOff[i],
-              vx: f.facing * 720,
-              vy: (i - 1) * 40,
-              radius: 20,
-              life: 1.15,
-              maxLife: 1.15,
-              angle: f.facing > 0 ? 0 : Math.PI,
-              hitCounts: {},
-              hitCooldowns: {},
-            });
-          }
+        // Sucks water inward from forward, slowly pulling enemies toward Dagon!
+        if (crossed(0.08)) {
+          this.projectilesPush({
+            id: this.nextId++,
+            ownerId: f.id,
+            character: 'dagon',
+            kind: 'water_suction',
+            originX: f.x + f.facing * 42,
+            originY: f.y - 40,
+            x: f.x + f.facing * 265,
+            y: f.y - 40,
+            vx: f.facing * 1,
+            vy: 0,
+            radius: 170,
+            life: 0.85,
+            maxLife: 0.85,
+            angle: f.facing > 0 ? 0 : Math.PI,
+            hitCounts: {},
+            hitCooldowns: {},
+            tickTimer: 0,
+          });
+          this.addFloatingText(f.x, f.y - 102, 'WATER SUCTION!', '#38bdf8', 0.96);
         }
       } else if (move === 'uspecial') {
-        if (this.state.tick % 2 === 0) this.spawnHitBurst(f.x, f.y - 8, '#38bdf8', 3, false);
-        if (t <= 0.26 && !f.moveHitTargets.includes(opp.id)) {
-          this.checkMeleeHit(f, opp, 0, -48, 64, 68, 9, f.facing * 200, -680, 0.34, false);
-        }
-      } else if (move === 'dspecial') {
-        if (crossed(0.18)) {
-          this.addSlash({
-            x: f.x,
-            y: f.y - 24,
+        // Spawns a glossy Water Bubble that traps enemies inside for 1s, then pops!
+        if (crossed(0.08)) {
+          this.projectilesPush({
+            id: this.nextId++,
+            ownerId: f.id,
+            character: 'dagon',
+            kind: 'water_bubble',
+            x: f.x + f.facing * 18,
+            y: f.y - 40,
+            vx: f.facing * 110,
+            vy: -40,
+            radius: 56,
+            life: 2.6,
+            maxLife: 2.6,
             angle: 0,
-            radius: 140,
-            arc: Math.PI * 1.9,
-            width: 24,
-            life: 0.26,
-            maxLife: 0.26,
-            style: 'dagon_water',
+            hitCounts: {},
+            hitCooldowns: {},
+            trappedTargetId: null,
           });
-          this.spawnHitBurst(f.x, f.y - 18, '#38bdf8', 20, true);
-          this.state.screenShake = Math.max(this.state.screenShake, 11);
-          for (const h of this.getHostiles(f)) {
-            if (Math.hypot(h.x - f.x, h.y - f.y) < 155) {
-              const dir = h.x >= f.x ? 1 : -1;
-              this.applyHit(f, h, 14, dir * 560, -580, 0.44, true, '#38bdf8');
-            }
-          }
+          this.addFloatingText(f.x, f.y - 104, 'WATER BUBBLE!', '#7dd3fc', 0.95);
+        }
+        if (this.state.tick % 2 === 0) this.spawnHitBurst(f.x, f.y - 8, '#38bdf8', 3, false);
+      } else if (move === 'dspecial') {
+        // Spawns a giant column of water crashing down from straight ABOVE Dagon!
+        if (crossed(0.12)) {
+          const sx = f.x + f.facing * 24;
+          const sy = f.y - 340;
+          this.projectilesPush({
+            id: this.nextId++,
+            ownerId: f.id,
+            character: 'dagon',
+            kind: 'water_slam',
+            originX: sx,
+            originY: f.y, // target impact Y
+            x: sx,
+            y: sy,
+            vx: 0,
+            vy: 1120,
+            radius: 78,
+            life: 0.9,
+            maxLife: 0.9,
+            angle: Math.PI / 2,
+            hitCounts: {},
+            hitCooldowns: {},
+          });
+          this.addFloatingText(sx, f.y - 155, 'SKY DELUGE!', '#38bdf8', 1.0);
         }
       }
     } else if (f.character === 'todo') {
-      // AOI TODO: Boogie Woogie & Heavy Brawler Strikes
+      // AOI TODO: Boogie Woogie (with CE Rock Swap & Void Safety), Black Flash Dash, Fast CE Rock Throw
       if (move === 'nspecial') {
         if (crossed(0.1)) {
-          // ICONIC BOOGIE WOOGIE: Instant position swap with nearest enemy + stun pop!
-          const target = this.findNearestOpponent(f);
+          if (this.isTooCloseToVoid(f, _stage)) {
+            this.addFloatingText(f.x, f.y - 96, 'TOO CLOSE TO VOID!', '#94a3b8', 0.95);
+            return;
+          }
           this.addSlash({
             x: f.x,
             y: f.y - 38,
@@ -4276,24 +5223,37 @@ export class GameSimulation {
             style: 'todo_clap',
           });
           this.spawnHitBurst(f.x, f.y - 38, '#22d3ee', 16, false);
-          if (target && target.respawnTimer <= 0 && target.invulnTimer <= 0) {
+
+          // Check Todo's active cursed-energy rock first for iconic rock-swap Boogie Woogie!
+          const { minX, maxX } = getStageOuterBounds(_stage);
+          let swapRock: Projectile | null = null;
+          for (let i = this.state.projectiles.length - 1; i >= 0; i--) {
+            const p = this.state.projectiles[i];
+            if (p.ownerId === f.id && p.kind === 'ce_rock' && p.life > 0.06) {
+              const safeX = p.x >= minX - 45 && p.x <= maxX + 45;
+              const safeY = p.y <= _stage.blastBounds.bottom - 320 && p.y <= 155;
+              if (safeX && safeY) {
+                swapRock = p;
+                break;
+              }
+            }
+          }
+
+          if (swapRock) {
             const oldFx = f.x;
             const oldFy = f.y;
-            const oldTx = target.x;
-            const oldTy = target.y;
             const oldFvx = f.vx;
             const oldFvy = f.vy;
-            f.x = oldTx;
-            f.y = oldTy;
-            target.x = oldFx;
-            target.y = oldFy;
-            f.vx = target.vx * 0.4;
-            f.vy = target.vy * 0.4;
-            target.vx = oldFvx * 0.4;
-            target.vy = oldFvy * 0.4;
-            target.hitstunTimer = Math.max(target.hitstunTimer, 0.34);
-            target.hitFlashTimer = 0.14;
-            f.facing = target.x >= f.x ? 1 : -1;
+            f.x = swapRock.x;
+            f.y = swapRock.y + 34;
+            swapRock.x = oldFx;
+            swapRock.y = oldFy - 38;
+            f.vx = swapRock.vx * 0.28;
+            f.vy = Math.min(0, swapRock.vy * 0.22);
+            swapRock.vx = oldFvx * 0.35;
+            swapRock.vy = oldFvy * 0.22 - 120;
+            const nearOpp = this.findNearestOpponent(f);
+            if (nearOpp) f.facing = nearOpp.x >= f.x ? 1 : -1;
             this.addSlash({
               x: f.x,
               y: f.y - 38,
@@ -4306,29 +5266,112 @@ export class GameSimulation {
               style: 'todo_clap',
             });
             this.spawnHitBurst(f.x, f.y - 38, '#22d3ee', 18, true);
-            this.spawnHitBurst(target.x, target.y - 38, '#ffffff', 14, false);
-            this.addFloatingText(f.x, f.y - 102, 'BOOGIE WOOGIE!', '#22d3ee', 1.25);
-            this.state.screenShake = Math.max(this.state.screenShake, 9);
-            this.state.hitstopTimer = Math.max(this.state.hitstopTimer, 0.06);
+            this.spawnHitBurst(swapRock.x, swapRock.y, '#ffffff', 14, false);
+            this.addFloatingText(f.x, f.y - 102, 'ROCK SWAP!', '#22d3ee', 1.25);
+            this.state.screenShake = Math.max(this.state.screenShake, 8);
+            this.state.hitstopTimer = Math.max(this.state.hitstopTimer, 0.05);
           } else {
-            this.addFloatingText(f.x, f.y - 96, 'CLAP!', '#22d3ee', 1.0);
+            const target = this.findNearestOpponent(f);
+            if (target && target.respawnTimer <= 0 && target.invulnTimer <= 0) {
+              const oldFx = f.x;
+              const oldFy = f.y;
+              const oldTx = target.x;
+              const oldTy = target.y;
+              const oldFvx = f.vx;
+              const oldFvy = f.vy;
+              f.x = oldTx;
+              f.y = oldTy;
+              target.x = oldFx;
+              target.y = oldFy;
+              f.vx = target.vx * 0.4;
+              f.vy = target.vy * 0.4;
+              target.vx = oldFvx * 0.4;
+              target.vy = oldFvy * 0.4;
+              target.hitstunTimer = Math.max(target.hitstunTimer, 0.34);
+              target.hitFlashTimer = 0.14;
+              f.facing = target.x >= f.x ? 1 : -1;
+              this.addSlash({
+                x: f.x,
+                y: f.y - 38,
+                angle: 0,
+                radius: 82,
+                arc: Math.PI * 1.9,
+                width: 16,
+                life: 0.24,
+                maxLife: 0.24,
+                style: 'todo_clap',
+              });
+              this.spawnHitBurst(f.x, f.y - 38, '#22d3ee', 18, true);
+              this.spawnHitBurst(target.x, target.y - 38, '#ffffff', 14, false);
+              this.addFloatingText(f.x, f.y - 102, 'BOOGIE WOOGIE!', '#22d3ee', 1.25);
+              this.state.screenShake = Math.max(this.state.screenShake, 9);
+              this.state.hitstopTimer = Math.max(this.state.hitstopTimer, 0.06);
+            } else {
+              this.addFloatingText(f.x, f.y - 96, 'CLAP!', '#22d3ee', 1.0);
+            }
           }
         }
       } else if (move === 'sspecial') {
+        // Dash attack like Yuji's with random growing Black Flash chance (drops if you don't keep hitting!)
+        if (crossed(0.1)) {
+          f.vx = f.facing * 720;
+          this.emitSound('dash', 1.25);
+          this.spawnDust(f.x, f.y, 6, -f.facing);
+        }
         if (this.state.tick % 2 === 0) this.spawnAfterimage(f, '#22d3ee');
-        if (t >= 0.08 && t <= 0.32 && !f.moveHitTargets.includes(opp.id)) {
-          if (this.checkMeleeHit(f, opp, f.facing * 52, -40, 62, 50, 12, f.facing * 690, -280, 0.38, true)) {
-            this.addSlash({
-              x: f.x + f.facing * 64,
-              y: f.y - 40,
-              angle: f.facing > 0 ? 0 : Math.PI,
-              radius: 84,
-              arc: Math.PI * 1.2,
-              width: 22,
-              life: 0.22,
-              maxLife: 0.22,
-              style: 'todo_clap',
-            });
+        if (t >= 0.09 && t <= 0.30) {
+          for (const h of this.getHostiles(f)) {
+            if (f.moveHitTargets.includes(h.id)) continue;
+            const bfChance = f.blackFlashChance ?? 0.22;
+            const rolledBlackFlash = Math.random() < bfChance;
+            if (rolledBlackFlash) {
+              const hit = this.checkMeleeHit(f, h, f.facing * 58, -42, 74, 60, 19, f.facing * 990, -450, 0.54, true);
+              if (hit) {
+                const streak = (f.blackFlashStreak ?? 0) + 1;
+                f.blackFlashStreak = streak;
+                f.blackFlashChance = Math.min(0.85, 0.22 + streak * 0.14);
+                f.blackFlashDecayTimer = 5.5;
+                const nextPct = Math.round(f.blackFlashChance * 100);
+                this.state.hitstopTimer = 0.15;
+                this.state.screenShake = 20;
+                this.state.zoomTarget = { x: h.x, y: h.y - 40, strength: 1.35 };
+                this.emitSound('black_flash', 1.5);
+                this.addFloatingText(h.x, h.y - 110, `BLACK FLASH! (${nextPct}%)`, '#ef4444', 1.4);
+                this.addSlash({
+                  x: h.x,
+                  y: h.y - 42,
+                  angle: 0.35,
+                  radius: 132,
+                  arc: Math.PI * 1.6,
+                  width: 28,
+                  life: 0.28,
+                  maxLife: 0.28,
+                  style: 'yuji_flash',
+                  cross: true,
+                });
+                this.spawnHitBurst(h.x, h.y - 42, '#ef4444', 24, true);
+              }
+            } else {
+              const hit = this.checkMeleeHit(f, h, f.facing * 56, -40, 68, 54, 11, f.facing * 640, -270, 0.36, true);
+              if (hit) {
+                const nextStreak = Math.max(0, (f.blackFlashStreak ?? 0) - 1);
+                f.blackFlashStreak = nextStreak;
+                f.blackFlashChance = Math.max(0.22, 0.22 + nextStreak * 0.14);
+                f.blackFlashDecayTimer = nextStreak > 0 ? 4.0 : 0;
+                this.addSlash({
+                  x: f.x + f.facing * 62,
+                  y: f.y - 40,
+                  angle: f.facing > 0 ? 0 : Math.PI,
+                  radius: 82,
+                  arc: Math.PI * 1.2,
+                  width: 20,
+                  life: 0.22,
+                  maxLife: 0.22,
+                  style: 'todo_clap',
+                });
+                this.spawnHitBurst(h.x, h.y - 40, '#22d3ee', 12, false);
+              }
+            }
           }
         }
       } else if (move === 'uspecial') {
@@ -4336,27 +5379,30 @@ export class GameSimulation {
           this.checkMeleeHit(f, opp, f.facing * 24, -52, 60, 68, 10, f.facing * 220, -680, 0.36, false);
         }
       } else if (move === 'dspecial') {
-        if (crossed(0.18)) {
-          this.addSlash({
-            x: f.x,
-            y: f.y - 32,
+        // Fast cursed-energy-infused rock throw (can be swapped with Boogie Woogie!)
+        if (crossed(0.06)) {
+          this.spawnDust(f.x + f.facing * 22, f.y, 7, -f.facing);
+          this.spawnHitBurst(f.x + f.facing * 26, f.y - 16, '#22d3ee', 10, false);
+        }
+        if (crossed(0.11)) {
+          this.projectilesPush({
+            id: this.nextId++,
+            ownerId: f.id,
+            character: 'todo',
+            kind: 'ce_rock',
+            x: f.x + f.facing * 50,
+            y: f.y - 46,
+            vx: f.facing * 940,
+            vy: -155,
+            radius: 23,
+            life: 2.3,
+            maxLife: 2.3,
             angle: 0,
-            radius: 138,
-            arc: Math.PI * 1.9,
-            width: 22,
-            life: 0.24,
-            maxLife: 0.24,
-            style: 'todo_clap',
-            cross: true,
+            hitCounts: {},
+            hitCooldowns: {},
           });
-          this.spawnHitBurst(f.x, f.y - 32, '#22d3ee', 20, true);
-          this.state.screenShake = Math.max(this.state.screenShake, 12);
-          for (const h of this.getHostiles(f)) {
-            if (Math.hypot(h.x - f.x, h.y - 32 - (f.y - 32)) < 155) {
-              const dir = h.x >= f.x ? 1 : -1;
-              this.applyHit(f, h, 13, dir * 480, -640, 0.44, true, '#22d3ee');
-            }
-          }
+          this.emitSound('rock_throw', 1.4);
+          this.state.screenShake = Math.max(this.state.screenShake, 5);
         }
       }
     } else if (f.character === 'nanami') {
@@ -4514,7 +5560,7 @@ export class GameSimulation {
           }
         }
       }
-    } else {
+    } else if (f.character === 'yuta') {
       // YUTA OKKOTSU (with RIKA!)
       if (move === 'nspecial') {
         if (crossed(0.14)) {
@@ -4584,6 +5630,110 @@ export class GameSimulation {
           }
         }
       }
+    } else {
+      // 12 New Fighters driven cleanly by NEW_FIGHTER_SPECS
+      const spec = getNewFighterSpec(f.character);
+      if (spec) {
+        if (move === 'nspecial') {
+          if (crossed(0.14)) {
+            this.projectilesPush({
+              id: this.nextId++,
+              ownerId: f.id,
+              character: f.character,
+              kind: spec.projKind,
+              x: f.x + f.facing * 52,
+              y: f.y - 42,
+              vx: f.facing * spec.projSpeed,
+              vy: 0,
+              radius: spec.projRadius,
+              life: 0.95,
+              maxLife: 0.95,
+              angle: f.facing > 0 ? 0 : Math.PI,
+              hitCounts: {},
+              hitCooldowns: {},
+            });
+            this.spawnHitBurst(f.x + f.facing * 44, f.y - 42, spec.accent, 10, false);
+            if (spec.projText) {
+              this.addFloatingText(f.x, f.y - 98, spec.projText, spec.accent, 1.15);
+            }
+          }
+        } else if (move === 'sspecial') {
+          if (this.state.tick % 2 === 0) this.spawnAfterimage(f, spec.accent);
+          if (t >= 0.06 && t <= 0.3) {
+            for (const h of this.getHostiles(f)) {
+              if (!f.moveHitTargets.includes(h.id)) {
+                if (
+                  this.checkMeleeHit(
+                    f,
+                    h,
+                    f.facing * 64,
+                    -40,
+                    72,
+                    50,
+                    spec.rushDmg,
+                    f.facing * (spec.rushSpeed + 100),
+                    -270,
+                    0.38,
+                    true
+                  )
+                ) {
+                  this.addSlash({
+                    x: f.x + f.facing * 70,
+                    y: f.y - 40,
+                    angle: f.facing > 0 ? 0 : Math.PI,
+                    radius: 96,
+                    arc: Math.PI * 1.25,
+                    width: 22,
+                    life: 0.22,
+                    maxLife: 0.22,
+                    style: spec.slashStyle,
+                    cross: f.character === 'miwa' || f.character === 'kashimo',
+                  });
+                }
+              }
+            }
+          }
+        } else if (move === 'uspecial') {
+          if (this.state.tick % 2 === 0) this.spawnHitBurst(f.x, f.y - 24, spec.accent, 3, false);
+          if (t <= 0.28) {
+            for (const h of this.getHostiles(f)) {
+              if (!f.moveHitTargets.includes(h.id)) {
+                this.checkMeleeHit(f, h, f.facing * 18, -52, 64, 72, 9, f.facing * 200, -690, 0.35, false);
+              }
+            }
+          }
+        } else if (move === 'dspecial') {
+          if (crossed(0.16)) {
+            this.addSlash({
+              x: f.x,
+              y: f.y - 36,
+              angle: 0,
+              radius: spec.dspecStun ? 168 : 144,
+              arc: Math.PI * 1.95,
+              width: 22,
+              life: 0.28,
+              maxLife: 0.28,
+              style: spec.slashStyle,
+              cross: f.character === 'miwa' || f.character === 'kurourushi',
+            });
+            this.addFloatingText(f.x, f.y - 102, spec.dspecCallout, spec.accent, 1.2);
+            this.spawnHitBurst(f.x, f.y - 36, spec.accent, 20, true);
+            this.state.screenShake = Math.max(this.state.screenShake, 10);
+            const radius = spec.dspecStun ? 178 : 156;
+            for (const h of this.getHostiles(f)) {
+              if (Math.hypot(h.x - f.x, h.y - 36 - (f.y - 36)) < radius) {
+                const dir = h.x >= f.x ? 1 : -1;
+                if (spec.dspecStun) {
+                  this.applyHit(f, h, spec.dspecDmg, dir * 130, -140, 0.85, false, spec.accent);
+                  h.shockTimer = Math.max(h.shockTimer, 0.82);
+                } else {
+                  this.applyHit(f, h, spec.dspecDmg, dir * 560, -520, 0.44, true, spec.accent);
+                }
+              }
+            }
+          }
+        }
+      }
     }
 
     if (f.moveTimer >= f.moveDuration) {
@@ -4593,7 +5743,11 @@ export class GameSimulation {
   }
 
   private projectilesPush(p: Projectile): void {
-    this.state.projectiles.push(p);
+    this.state.projectiles.push({
+      ...p,
+      originX: p.originX ?? p.x,
+      originY: p.originY ?? p.y,
+    });
   }
 
   private checkMeleeHit(
@@ -4635,8 +5789,14 @@ export class GameSimulation {
     overrideColor?: string,
     bypassShield = false
   ): void {
-    // Safety: teammates on the same positive team never hurt each other
-    if (attacker.id !== target.id && attacker.team > 0 && attacker.team === target.team) {
+    // Safety: teammates on the same positive team never hurt each other (EXCEPT rogue Mahoraga!)
+    if (
+      attacker.id !== target.id &&
+      !attacker.isMahoraga &&
+      !target.isMahoraga &&
+      attacker.team > 0 &&
+      attacker.team === target.team
+    ) {
       return;
     }
     // Smash Bros Shield Block! Drains shield HP over time and breaks into dizzy stun at 0.
@@ -4659,22 +5819,47 @@ export class GameSimulation {
     this.releaseGrabPair(target);
 
     const stats = CHAR_STATS[target.character];
-    target.percent = Math.min(999, target.percent + damage);
+    const jackpotMult = (attacker.jackpotTimer ?? 0) > 0 ? 1.25 : 1.0;
+    const mahoMult = attacker.isMahoraga ? 1.35 : 1.0;
+    const dealtDamage = Math.round(damage * jackpotMult * mahoMult * 10) / 10;
+    target.percent = Math.min(999, target.percent + dealtDamage);
     if (target.isCurse && target.hp !== undefined) {
-      target.hp = Math.max(0, target.hp - damage);
+      target.hp = Math.max(0, target.hp - dealtDamage);
     }
-    attacker.damageDealt += damage;
+    attacker.damageDealt += dealtDamage;
 
-    // Build Final Smash meter on every attack hit (+ small comeback charge on defender)
+    // Track live Domain Clash damage!
+    if (this.state.domainClash) {
+      const c = this.state.domainClash;
+      if (attacker.id === c.casterAId) c.damageA += dealtDamage;
+      else if (attacker.id === c.casterBId) c.damageB += dealtDamage;
+    }
+
+    // Build Final Smash meter (G) + Domain meter (T) + Mahito's Soul Stock bar on every hit!
     if (!attacker.isCurse) {
-      this.addFinalMeter(attacker, Math.min(20, 4 + damage * 0.95));
+      this.addFinalMeter(attacker, Math.min(20, 4 + dealtDamage * 0.95));
+      if (attacker.hasDomain) {
+        attacker.domainMeter = Math.min(100, attacker.domainMeter + Math.min(20, 5 + dealtDamage * 1.1));
+      }
+      if (attacker.character === 'mahito') {
+        const prevSoul = attacker.transfigureMeter ?? 0;
+        const nextSoul = Math.min(100, prevSoul + (heavy ? 26 : 18));
+        attacker.transfigureMeter = nextSoul;
+        if (prevSoul < 100 && nextSoul >= 100) {
+          this.addFloatingText(attacker.x, attacker.y - 104, 'SOUL READY! (K)', '#67e8f9', 1.08);
+          this.spawnHitBurst(attacker.x, attacker.y - 44, '#67e8f9', 10, false);
+        }
+      }
     }
     if (!target.isCurse) {
-      this.addFinalMeter(target, Math.min(9, 1.8 + damage * 0.35));
+      this.addFinalMeter(target, Math.min(9, 1.8 + dealtDamage * 0.35));
+      if (target.hasDomain) {
+        target.domainMeter = Math.min(100, target.domainMeter + Math.min(11, 2.2 + dealtDamage * 0.45));
+      }
     }
 
-    // Smash knockback formula scaling cleanly with % damage (Bosses have extra knockback resistance!)
-    const bossResist = target.isBoss ? 0.55 : target.curseKind === 'brute' ? 0.72 : 1.0;
+    // Smash knockback formula scaling cleanly with % damage (Bosses & Mahoraga have extra knockback resistance!)
+    const bossResist = target.isBoss ? 0.55 : target.isMahoraga ? 0.65 : target.curseKind === 'brute' ? 0.72 : 1.0;
     const kbScale = ((1 + target.percent * 0.0112) / stats.weight) * bossResist;
     target.vx = baseVx * (0.68 + kbScale * 0.42);
     target.vy = baseVy * (0.68 + kbScale * 0.42);
@@ -4689,7 +5874,7 @@ export class GameSimulation {
     target.squashX = 0.72;
     target.squashY = 1.26;
 
-    const fxColor =
+    const baseFxColor =
       overrideColor ??
       (attacker.character === 'gojo'
         ? '#38bdf8'
@@ -4715,7 +5900,8 @@ export class GameSimulation {
         ? '#34d399'
         : attacker.character === 'yuta'
         ? '#e879f9'
-        : '#ffffff');
+        : getNewFighterSpec(attacker.character)?.accent ?? '#ffffff');
+    const fxColor = this.getSkinAttackColor(attacker, baseFxColor);
     this.spawnHitBurst(target.x, target.y - 38, fxColor, heavy ? 16 : 8, heavy);
     this.addFloatingText(
       target.x + (Math.random() - 0.5) * 18,
@@ -4768,24 +5954,413 @@ export class GameSimulation {
         }
       }
 
-      // Gravity arc & spin for Yuji's cursed-energy rock throw
-      if (p.kind === 'ce_rock') {
-        p.vy += 1180 * dt;
-        p.angle += dt * 11 * Math.sign(p.vx || 1);
+      // Gravity arc & spin for Yuji's/Todo's cursed-energy rock & Hanami's wooden balls
+      if (p.kind === 'ce_rock' || p.kind === 'wood_ball') {
+        const grav = p.kind === 'wood_ball' ? 680 : p.character === 'todo' ? 540 : 1180;
+        p.vy += grav * dt;
+        p.angle += dt * (p.kind === 'wood_ball' ? 9 : p.character === 'todo' ? 14 : 11) * Math.sign(p.vx || 1);
+        if (p.kind === 'ce_rock' && p.character === 'todo' && this.state.tick % 2 === 0) {
+          this.addParticle({
+            x: p.x + (Math.random() - 0.5) * 14,
+            y: p.y + (Math.random() - 0.5) * 14,
+            vx: -p.vx * 0.12,
+            vy: (Math.random() - 0.5) * 40,
+            size: 5 + Math.random() * 4,
+            color: Math.random() > 0.4 ? '#22d3ee' : '#a5f3fc',
+            alpha: 0.85,
+            life: 0.2,
+            maxLife: 0.2,
+            gravity: 0,
+            kind: 'spark',
+          });
+        }
+      } else if (p.kind === 'flower_beam') {
+        // Real continuous THICK yellow-gold laser beam anchored to Hanami's shoulder flower — SUPERCHARGED in Hanami's Domain!
+        const ownerBeam = this.findFighterById(p.ownerId);
+        if (ownerBeam && ownerBeam.pose !== 'ko') {
+          const inOwnDomain = this.state.domains.some(
+            (d) =>
+              d.ownerId === ownerBeam.id &&
+              d.effect === 'blossom_domain' &&
+              d.startupTimer <= 0 &&
+              Math.hypot(ownerBeam.x - d.x, ownerBeam.y - 38 - d.y) <= d.radius
+          );
+          p.inDomain = inOwnDomain || Boolean(p.inDomain);
+          p.radius = p.inDomain ? 108 : 74;
+          const dir = p.vx >= 0 ? 1 : -1;
+          const beamLen = p.inDomain ? 1320 : 1200;
+          p.originX = ownerBeam.x + dir * 26;
+          p.originY = ownerBeam.y - 60;
+          p.x = p.originX + dir * beamLen;
+          p.y = p.originY;
+          p.angle = dir > 0 ? 0 : Math.PI;
+          p.tickTimer = (p.tickTimer ?? 0) - dt;
+          if (p.tickTimer <= 0) {
+            p.tickTimer = p.inDomain ? 0.12 : 0.14;
+            const beamCol = this.getSkinAttackColor(ownerBeam, '#facc15');
+            this.state.screenShake = Math.max(this.state.screenShake, p.inDomain ? 14 : 9);
+            for (const h of this.getHostiles(ownerBeam)) {
+              if (h.respawnTimer > 0 || h.invulnTimer > 0) continue;
+              const segDist = this.distanceToSegment(h.x, h.y - 38, p.originX, p.originY, p.x, p.y);
+              if (segDist <= p.radius + 32) {
+                this.applyHit(
+                  ownerBeam,
+                  h,
+                  p.inDomain ? 11.5 : 6.5,
+                  dir * (p.inDomain ? 920 : 660),
+                  p.inDomain ? -340 : -240,
+                  p.inDomain ? 0.34 : 0.24,
+                  true,
+                  beamCol,
+                  true
+                );
+                this.spawnHitBurst(h.x, h.y - 38, beamCol, p.inDomain ? 18 : 12, true);
+              }
+            }
+          }
+        }
+      } else if (p.kind === 'ember') {
+        // Homing Ember Insects buzz aggressively toward the nearest opponent!
+        p.hopPhase = (p.hopPhase ?? 0) + dt * 18;
+        const ownerEmber = this.findFighterById(p.ownerId);
+        const foe = ownerEmber ? this.findNearestOpponent(ownerEmber) : undefined;
+        if (foe && foe.respawnTimer <= 0 && foe.id !== p.ownerId) {
+          const edx = foe.x - p.x;
+          const edy = foe.y - 40 - p.y;
+          const elen = Math.hypot(edx, edy) || 1;
+          const speed = 560;
+          p.vx += ((edx / elen) * speed - p.vx) * Math.min(1, dt * 6.5);
+          p.vy += ((edy / elen) * speed - p.vy) * Math.min(1, dt * 6.5);
+          p.angle = Math.atan2(p.vy, p.vx);
+        }
+      } else if (p.kind === 'transfigured_human') {
+        // Homing Transfigured Human mutant minion rushing opponents across the arena!
+        p.hopPhase = (p.hopPhase ?? 0) + dt * 14;
+        const ownerTh = this.findFighterById(p.ownerId);
+        const foe = ownerTh ? this.findNearestOpponent(ownerTh) : undefined;
+        if (foe && foe.respawnTimer <= 0 && foe.id !== p.ownerId) {
+          const dxT = foe.x - p.x;
+          const dyT = foe.y - 34 - p.y;
+          const distT = Math.hypot(dxT, dyT) || 1;
+          const spd = 430;
+          p.vx += ((dxT / distT) * spd - p.vx) * Math.min(1, dt * 6.2);
+          p.vy += ((dyT / distT) * spd - p.vy) * Math.min(1, dt * 4.5);
+          p.angle = p.vx >= 0 ? 0 : Math.PI;
+        }
+      } else if (p.kind === 'fire_burst') {
+        // Stays anchored directly in front of Jogo for 1 second!
+        const ownerFire = this.findFighterById(p.ownerId);
+        const fireCol = this.getSkinAttackColor(ownerFire, '#f97316');
+        if (ownerFire && ownerFire.pose !== 'ko') {
+          p.x = ownerFire.x + ownerFire.facing * 98;
+          p.y = ownerFire.y - 42;
+          p.angle = ownerFire.facing > 0 ? 0 : Math.PI;
+        }
+        p.tickTimer = (p.tickTimer ?? 0) - dt;
+        if (ownerFire && p.tickTimer <= 0) {
+          p.tickTimer = 0.1; // Exact 0.1s attack interval!
+          for (const h of this.getHostiles(ownerFire)) {
+            if (h.respawnTimer > 0 || h.invulnTimer > 0) continue;
+            if (Math.abs(h.x - p.x) < 105 && Math.abs((h.y - 38) - p.y) < 62) {
+              this.applyHit(ownerFire, h, 2.2, ownerFire.facing * 120, -90, 0.12, false, fireCol);
+            }
+          }
+          if (this.state.tick % 3 === 0) {
+            this.spawnHitBurst(p.x + (Math.random() - 0.5) * 46, p.y + (Math.random() - 0.5) * 28, fireCol, 3, false);
+          }
+        }
+      } else if (p.kind === 'lava_geyser') {
+        // Stays erupting for 2 seconds, launching anyone inside straight UP!
+        p.tickTimer = (p.tickTimer ?? 0) - dt;
+        const ownerLava = this.findFighterById(p.ownerId);
+        const lavaCol = this.getSkinAttackColor(ownerLava, '#fb923c');
+        if (this.state.tick % 3 === 0) {
+          this.addParticle({
+            x: p.x + (Math.random() - 0.5) * 62,
+            y: p.y - 20,
+            vx: (Math.random() - 0.5) * 90,
+            vy: -420 - Math.random() * 260,
+            size: 6 + Math.random() * 6,
+            color: lavaCol,
+            alpha: 0.9,
+            life: 0.34,
+            maxLife: 0.34,
+            gravity: 480,
+            kind: 'spark',
+          });
+        }
+        if (ownerLava && p.tickTimer <= 0) {
+          p.tickTimer = 0.18;
+          for (const h of this.getHostiles(ownerLava)) {
+            if (h.respawnTimer > 0 || h.invulnTimer > 0) continue;
+            if (Math.abs(h.x - p.x) < p.radius + 14 && h.y >= p.y - 230 && h.y <= p.y + 30) {
+              const pushDir = h.x >= p.x ? 1 : -1;
+              this.applyHit(ownerLava, h, 4.5, pushDir * 150, -760, 0.28, true, lavaCol);
+              this.addFloatingText(h.x, h.y - 98, 'ERUPTED!', lavaCol, 0.95);
+            }
+          }
+        }
+      } else if (p.kind === 'water_suction') {
+        // Sucks water inward from forward, slowly dragging enemies toward Dagon!
+        const ownerSuc = this.findFighterById(p.ownerId);
+        const sCol = this.getSkinAttackColor(ownerSuc, '#38bdf8');
+        if (ownerSuc && ownerSuc.pose !== 'ko') {
+          const dir = ownerSuc.facing;
+          p.originX = ownerSuc.x + dir * 42;
+          p.originY = ownerSuc.y - 40;
+          p.x = p.originX + dir * 265;
+          p.y = p.originY;
+          p.angle = dir > 0 ? 0 : Math.PI;
+          p.tickTimer = (p.tickTimer ?? 0) - dt;
+          for (const h of this.getHostiles(ownerSuc)) {
+            if (h.respawnTimer > 0 || h.invulnTimer > 0) continue;
+            const relX = (h.x - p.originX) * dir;
+            const relY = Math.abs(h.y - 38 - p.originY);
+            if (relX > -12 && relX < 390 && relY < 118) {
+              // Gentle steady inward suction pull toward Dagon!
+              h.vx += -dir * 420 * dt;
+              h.vy += (p.originY - (h.y - 38)) * 1.4 * dt;
+              if (p.tickTimer <= 0 && relX < 190) {
+                this.applyHit(ownerSuc, h, 1.8, -dir * 120, -60, 0.1, false, sCol);
+              }
+            }
+          }
+          if (p.tickTimer <= 0) p.tickTimer = 0.24;
+          if (this.state.tick % 2 === 0) {
+            const distR = 80 + Math.random() * 240;
+            this.addParticle({
+              x: p.originX + dir * distR,
+              y: p.originY + (Math.random() - 0.5) * 86,
+              vx: -dir * (380 + Math.random() * 140),
+              vy: (Math.random() - 0.5) * 40,
+              size: 4 + Math.random() * 3,
+              color: Math.random() > 0.4 ? sCol : '#e0f2fe',
+              alpha: 0.85,
+              life: 0.26,
+              maxLife: 0.26,
+              gravity: 0,
+              kind: 'line',
+              angle: dir > 0 ? Math.PI : 0,
+            });
+          }
+        }
+      } else if (p.kind === 'water_bubble') {
+        // Floating water bubble that traps enemies for 1 second then pops!
+        if (p.trappedTargetId != null) {
+          const trapped = this.findFighterById(p.trappedTargetId);
+          if (trapped && trapped.pose !== 'ko' && (trapped.bubbleTrappedTimer ?? 0) > 0) {
+            p.x = trapped.x;
+            p.y = trapped.y - 38;
+            p.vx = 0;
+            p.vy = 0;
+          } else {
+            p.life = 0;
+          }
+        } else {
+          p.vy += Math.sin(this.state.tick * 0.2 + p.id) * 60 * dt;
+          p.vx *= Math.pow(0.25, dt);
+          const ownerBub = this.findFighterById(p.ownerId);
+          if (ownerBub) {
+            for (const h of this.getHostiles(ownerBub)) {
+              if (h.respawnTimer > 0 || h.invulnTimer > 0 || (h.bubbleTrappedTimer ?? 0) > 0) continue;
+              if (Math.hypot(h.x - p.x, h.y - 38 - p.y) < p.radius + 26) {
+                h.bubbleTrappedTimer = 1.0;
+                h.bubbleTrappedBy = ownerBub.id;
+                p.trappedTargetId = h.id;
+                p.life = 1.02;
+                p.maxLife = 1.02;
+                this.spawnHitBurst(h.x, h.y - 38, this.getSkinAttackColor(ownerBub, '#7dd3fc'), 12, false);
+                this.addFloatingText(h.x, h.y - 102, 'TRAPPED!', '#7dd3fc', 1.05);
+                this.emitSound('water_surge', 1.15);
+                break;
+              }
+            }
+          }
+        }
+      } else if (p.kind === 'water_slam') {
+        // Crashing water column slamming straight down from above Dagon!
+        const ownerSlam = this.findFighterById(p.ownerId);
+        const slamCol = this.getSkinAttackColor(ownerSlam, '#38bdf8');
+        const impactY = p.originY ?? p.y;
+        p.y += p.vy * dt;
+        if (this.state.tick % 2 === 0) {
+          this.addParticle({
+            x: p.x + (Math.random() - 0.5) * p.radius,
+            y: p.y - 20,
+            vx: (Math.random() - 0.5) * 90,
+            vy: -120,
+            size: 6,
+            color: slamCol,
+            alpha: 0.85,
+            life: 0.22,
+            maxLife: 0.22,
+            gravity: 340,
+            kind: 'spark',
+          });
+        }
+        if (p.y >= impactY - 12) {
+          this.spawnHitBurst(p.x, impactY - 16, slamCol, 28, true);
+          this.spawnHitBurst(p.x, impactY - 16, '#e0f2fe', 16, true);
+          this.addParticle({
+            x: p.x,
+            y: impactY - 12,
+            vx: 0,
+            vy: 0,
+            size: 40,
+            color: slamCol,
+            alpha: 0.92,
+            life: 0.3,
+            maxLife: 0.3,
+            gravity: 0,
+            kind: 'ring',
+            stretch: 195,
+          });
+          this.state.screenShake = Math.max(this.state.screenShake, 16);
+          this.emitSound('wave_crash', 1.45);
+          if (ownerSlam) {
+            for (const h of this.getHostiles(ownerSlam)) {
+              if (h.respawnTimer > 0 || h.invulnTimer > 0) continue;
+              if (Math.abs(h.x - p.x) < 138 && h.y >= impactY - 170 && h.y <= impactY + 45) {
+                const dir = h.x >= p.x ? 1 : -1;
+                this.applyHit(ownerSlam, h, 15, dir * 520, -560, 0.44, true, slamCol);
+                this.addFloatingText(h.x, h.y - 102, 'CRUSHED!', '#7dd3fc', 1.05);
+              }
+            }
+          }
+          continue; // Consumed on impact!
+        }
       } else if (p.kind === 'magma_meteor') {
         p.angle += dt * 4;
       } else if (p.kind === 'shinigami_fish') {
         const ownerFish = this.findFighterById(p.ownerId);
         const foe = ownerFish ? this.findNearestOpponent(ownerFish) : undefined;
         if (foe && foe.respawnTimer <= 0 && foe.id !== p.ownerId) {
-          const dy = foe.y - 38 - p.y;
-          p.vy += Math.sign(dy) * Math.min(180, Math.abs(dy) * 2) * dt * 4;
-          p.vy = clamp(p.vy, -280, 280);
+          const dxF = foe.x - p.x;
+          const dyF = foe.y - 38 - p.y;
+          const lenF = Math.hypot(dxF, dyF) || 1;
+          const spd = 560;
+          p.vx += ((dxF / lenF) * spd - p.vx) * Math.min(1, dt * 4.5);
+          p.vy += ((dyF / lenF) * spd - p.vy) * Math.min(1, dt * 5.0);
+          p.angle = Math.atan2(p.vy, p.vx);
         }
       }
 
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
+      if (
+        p.kind !== 'fire_burst' &&
+        p.kind !== 'lava_geyser' &&
+        p.kind !== 'flower_beam' &&
+        p.kind !== 'water_suction' &&
+        p.kind !== 'water_slam'
+      ) {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+      }
+
+      // Meteor explodes into a massive volcanic blast when slamming into ANY solid ground!
+      if (p.kind === 'magma_meteor') {
+        const hitFloor = stage.platforms.some(
+          (plat) => !plat.passthrough && p.x >= plat.x && p.x <= plat.x + plat.w && p.y + p.radius * 0.65 >= plat.y && p.y - p.radius < plat.y + plat.h
+        );
+        if (hitFloor) {
+          const ownerMet = this.findFighterById(p.ownerId);
+          this.spawnHitBurst(p.x, p.y, '#f97316', 44, true);
+          this.spawnHitBurst(p.x, p.y, '#fde047', 26, true);
+          this.addParticle({
+            x: p.x,
+            y: p.y,
+            vx: 0,
+            vy: 0,
+            size: 64,
+            color: '#f97316',
+            alpha: 0.95,
+            life: 0.42,
+            maxLife: 0.42,
+            gravity: 0,
+            kind: 'ring',
+            stretch: 320,
+          });
+          this.addParticle({
+            x: p.x,
+            y: p.y,
+            vx: 0,
+            vy: 0,
+            size: 38,
+            color: '#fef08a',
+            alpha: 0.95,
+            life: 0.34,
+            maxLife: 0.34,
+            gravity: 0,
+            kind: 'ring',
+            stretch: 240,
+          });
+          this.state.screenShake = Math.max(this.state.screenShake, 32);
+          this.state.zoomTarget = { x: p.x, y: p.y - 40, strength: 1.5 };
+          this.emitSound('fire_blast', 1.6);
+          if (ownerMet) {
+            for (const h of this.getHostiles(ownerMet)) {
+              if (h.respawnTimer > 0 || h.invulnTimer > 0) continue;
+              if (Math.hypot(h.x - p.x, h.y - 38 - p.y) < 260) {
+                const dir = h.x >= p.x ? 1 : -1;
+                this.applyHit(ownerMet, h, 36, dir * 1160, -720, 0.78, true, '#f97316', true);
+                this.addFloatingText(h.x, h.y - 110, 'METEOR BLAST!', '#fde047', 1.3);
+              }
+            }
+          }
+          continue; // Meteor consumed on huge ground explosion!
+        }
+      }
+
+      // Rich energy trail sparks for beams, ultimates, bullets, and elemental blasts
+      if (this.state.tick % 2 === 0) {
+        const ownerPart = this.findFighterById(p.ownerId);
+        const baseBeamColor =
+          p.kind === 'love_beam'
+            ? '#f0abfc'
+            : p.kind === 'granite_blast'
+            ? '#22d3ee'
+            : p.kind === 'mecha_beam'
+            ? '#38bdf8'
+            : p.kind === 'flower_beam'
+            ? '#facc15'
+            : p.kind === 'fire_arrow'
+            ? '#fb923c'
+            : p.kind === 'hollow_200' || p.kind === 'purple'
+            ? '#c084fc'
+            : p.kind === 'red'
+            ? '#f87171'
+            : p.kind === 'lightning_bolt'
+            ? '#67e8f9'
+            : p.kind === 'uzumaki'
+            ? '#a855f7'
+            : p.kind === 'transfigure'
+            ? '#67e8f9'
+            : p.kind === 'ember' || p.kind === 'magma_meteor'
+            ? '#fb923c'
+            : p.kind === 'water_wave'
+            ? '#38bdf8'
+            : p.kind === 'ratio_wave'
+            ? '#facc15'
+            : p.kind === 'wood_ball'
+            ? '#a3e635'
+            : null;
+        const beamColor = baseBeamColor ? this.getSkinAttackColor(ownerPart, baseBeamColor) : null;
+        if (beamColor) {
+          this.addParticle({
+            x: p.x + (Math.random() - 0.5) * p.radius * 0.9,
+            y: p.y + (Math.random() - 0.5) * p.radius * 0.9,
+            vx: -p.vx * 0.08 + (Math.random() - 0.5) * 90,
+            vy: -p.vy * 0.08 + (Math.random() - 0.5) * 90,
+            size: p.kind === 'love_beam' || p.kind === 'hollow_200' || p.kind === 'fire_arrow' ? 5.5 : 3.5,
+            color: Math.random() > 0.72 ? '#ffffff' : beamColor,
+            alpha: 0.85,
+            life: 0.22,
+            maxLife: 0.22,
+            gravity: 0,
+            kind: 'line',
+            angle: Math.atan2(p.vy, p.vx),
+          });
+        }
+      }
 
       // Update cooldowns
       for (const k of Object.keys(p.hitCooldowns)) {
@@ -4991,45 +6566,112 @@ export class GameSimulation {
             consumed = true;
           }
         } else if (p.kind === 'transfigure') {
-          if (dist < p.radius + 28) {
-            const dir = p.vx >= 0 ? 1 : -1;
-            this.applyHit(owner, target, 11, dir * 620, -320, 0.38, true, '#67e8f9');
-            this.spawnHitBurst(p.x, p.y, '#67e8f9', 12, false);
-            consumed = true;
-          }
-        } else if (p.kind === 'ember') {
           if (dist < p.radius + 26) {
             const dir = p.vx >= 0 ? 1 : -1;
-            this.applyHit(owner, target, 7, dir * 420, -260, 0.28, false, '#f97316');
-            this.spawnHitBurst(p.x, p.y, '#f97316', 12, true);
-            this.emitSound('fire_blast', 1.0);
+            this.applyHit(owner, target, 7, dir * 420, -200, 0.26, false, '#67e8f9');
+            this.spawnHitBurst(p.x, p.y, '#67e8f9', 9, false);
+            consumed = true;
+          }
+        } else if (p.kind === 'transfigured_human') {
+          if (dist < p.radius + 32 && !p.hitCooldowns[target.id]) {
+            p.hitCooldowns[target.id] = 0.58;
+            const dir = target.x >= p.x ? 1 : -1;
+            this.applyHit(owner, target, 7, dir * 320, -220, 0.24, false, '#67e8f9');
+            this.spawnHitBurst(target.x, target.y - 34, '#67e8f9', 8, false);
+            this.emitSound('soul_touch', 0.9);
+          }
+        } else if (p.kind === 'ember') {
+          // Homing Ember Insect explodes in an AoE fireball on impact!
+          if (dist < p.radius + 30) {
+            this.spawnHitBurst(p.x, p.y, '#f97316', 22, true);
+            this.addParticle({
+              x: p.x,
+              y: p.y,
+              vx: 0,
+              vy: 0,
+              size: 20,
+              color: '#fde047',
+              alpha: 0.95,
+              life: 0.24,
+              maxLife: 0.24,
+              gravity: 0,
+              kind: 'ring',
+              stretch: 118,
+            });
+            this.state.screenShake = Math.max(this.state.screenShake, 12);
+            this.emitSound('fire_blast', 1.3);
+            for (const h of this.getHostiles(owner)) {
+              if (h.respawnTimer > 0 || h.invulnTimer > 0) continue;
+              if (Math.hypot(h.x - p.x, h.y - 38 - p.y) < 105) {
+                const dir = h.x >= p.x ? 1 : -1;
+                this.applyHit(owner, h, 10, dir * 560, -340, 0.34, true, '#f97316');
+              }
+            }
             consumed = true;
           }
         } else if (p.kind === 'magma_meteor') {
-          if (dist < p.radius + 36 && !p.hitCooldowns[target.id]) {
-            const dir = target.x >= p.x ? 1 : -1;
-            this.applyHit(owner, target, 32, dir * 1080, -640, 0.72, true, '#f97316', true);
-            p.hitCooldowns[target.id] = 0.7;
-            this.spawnHitBurst(p.x, p.y, '#f97316', 32, true);
-            this.state.screenShake = Math.max(this.state.screenShake, 26);
-            this.emitSound('fire_blast', 1.5);
-            this.state.zoomTarget = { x: p.x, y: p.y, strength: 1.3 };
+          // Huge volcanic explosion on impact with a fighter!
+          if (dist < p.radius + 40) {
+            this.spawnHitBurst(p.x, p.y, '#f97316', 44, true);
+            this.spawnHitBurst(p.x, p.y, '#fde047', 26, true);
+            this.addParticle({
+              x: p.x,
+              y: p.y,
+              vx: 0,
+              vy: 0,
+              size: 64,
+              color: '#f97316',
+              alpha: 0.95,
+              life: 0.42,
+              maxLife: 0.42,
+              gravity: 0,
+              kind: 'ring',
+              stretch: 320,
+            });
+            this.addParticle({
+              x: p.x,
+              y: p.y,
+              vx: 0,
+              vy: 0,
+              size: 38,
+              color: '#fef08a',
+              alpha: 0.95,
+              life: 0.34,
+              maxLife: 0.34,
+              gravity: 0,
+              kind: 'ring',
+              stretch: 240,
+            });
+            this.state.screenShake = Math.max(this.state.screenShake, 32);
+            this.emitSound('fire_blast', 1.6);
+            this.state.zoomTarget = { x: p.x, y: p.y, strength: 1.5 };
+            for (const h of this.getHostiles(owner)) {
+              if (h.respawnTimer > 0 || h.invulnTimer > 0) continue;
+              if (Math.hypot(h.x - p.x, h.y - 38 - p.y) < 260) {
+                const dir = h.x >= p.x ? 1 : -1;
+                this.applyHit(owner, h, 36, dir * 1160, -720, 0.78, true, '#f97316', true);
+                this.addFloatingText(h.x, h.y - 110, 'METEOR BLAST!', '#fde047', 1.3);
+              }
+            }
+            consumed = true;
+          }
+        } else if (p.kind === 'wood_ball') {
+          if (dist < p.radius + 26) {
+            const dir = p.vx >= 0 ? 1 : -1;
+            this.applyHit(owner, target, 7, dir * 420, -280, 0.28, false, this.getSkinAttackColor(owner, '#84cc16'));
+            this.spawnHitBurst(p.x, p.y, this.getSkinAttackColor(owner, '#a3e635'), 10, false);
+            this.emitSound('rock_break', 1.0);
+            consumed = true;
           }
         } else if (p.kind === 'root_spike') {
           if (dist < p.radius + 28) {
             const dir = p.vx >= 0 ? 1 : -1;
-            this.applyHit(owner, target, p.radius > 25 ? 13 : 6, dir * 480, -340, 0.32, p.radius > 25, '#4ade80');
-            this.spawnHitBurst(p.x, p.y, '#4ade80', 10, false);
+            this.applyHit(owner, target, p.radius > 25 ? 12 : 6, dir * 480, -340, 0.32, p.radius > 25, this.getSkinAttackColor(owner, '#4ade80'));
+            this.spawnHitBurst(p.x, p.y, this.getSkinAttackColor(owner, '#4ade80'), 10, false);
             consumed = p.radius <= 25;
           }
         } else if (p.kind === 'flower_beam') {
-          if (dist < p.radius + 36 && !p.hitCooldowns[target.id]) {
-            const dir = p.vx >= 0 ? 1 : -1;
-            this.applyHit(owner, target, 28, dir * 1120, -480, 0.68, true, '#4ade80', true);
-            p.hitCooldowns[target.id] = 0.45;
-            this.spawnHitBurst(p.x, p.y, '#4ade80', 22, true);
-            this.state.screenShake = Math.max(this.state.screenShake, 18);
-          }
+          // Handled via continuous ray-segment collision above!
         } else if (p.kind === 'water_wave') {
           if (dist < p.radius + 32 && !p.hitCooldowns[target.id]) {
             const dir = p.vx >= 0 ? 1 : -1;
@@ -5037,11 +6679,24 @@ export class GameSimulation {
             p.hitCooldowns[target.id] = 0.42;
             this.spawnHitBurst(p.x, p.y, '#38bdf8', 12, false);
           }
+        } else if (p.kind === 'water_bubble' || p.kind === 'water_suction' || p.kind === 'water_slam') {
+          // Handled above in dedicated update blocks!
         } else if (p.kind === 'shinigami_fish') {
           if (dist < p.radius + 26) {
             const dir = p.vx >= 0 ? 1 : -1;
-            this.applyHit(owner, target, 5, dir * 280, -180, 0.22, false, '#38bdf8');
-            this.spawnHitBurst(p.x, p.y, '#38bdf8', 8, false);
+            const sc = p.fishScale ?? 1;
+            const fishDmg = Math.round((4.5 + sc * 2.5) * 10) / 10;
+            this.applyHit(
+              owner,
+              target,
+              fishDmg,
+              dir * (260 + sc * 120),
+              -(170 + sc * 60),
+              sc >= 1.8 ? 0.34 : 0.22,
+              sc >= 1.8,
+              p.fishColor ?? '#38bdf8'
+            );
+            this.spawnHitBurst(p.x, p.y, p.fishColor ?? '#38bdf8', sc >= 1.8 ? 16 : 8, sc >= 1.8);
             consumed = true;
           }
         } else if (p.kind === 'ratio_wave') {
@@ -5076,6 +6731,45 @@ export class GameSimulation {
             p.hitCooldowns[target.id] = 0.48;
             this.spawnHitBurst(p.x, p.y, '#f0abfc', 28, true);
             this.state.screenShake = Math.max(this.state.screenShake, 22);
+          }
+        } else if (p.kind === 'fire_arrow') {
+          // Sukuna's Fuga: Fire Arrow — erupts into a colossal flame pillar on hit!
+          if (dist < p.radius + 38) {
+            consumed = true;
+            this.emitSound('purple_boom', 1.5);
+            this.state.screenShake = Math.max(this.state.screenShake, 28);
+            this.spawnHitBurst(p.x, p.y, '#f97316', 36, true);
+            this.spawnHitBurst(p.x, p.y, '#fef08a', 22, true);
+            this.addSlash({ x: p.x, y: p.y, angle: 0, radius: 195, arc: Math.PI * 1.98, width: 34, life: 0.36, maxLife: 0.36, style: 'fire_gold' });
+            this.addFloatingText(p.x, p.y - 90, 'FUGA!!', '#fb923c', 1.45);
+            for (const h of this.getHostiles(owner)) {
+              if (Math.hypot(h.x - p.x, h.y - 38 - p.y) < 225) {
+                const dir = h.x >= p.x ? 1 : -1;
+                this.applyHit(owner, h, 35, dir * 1180, -590, 0.74, true, '#fb923c', true);
+              }
+            }
+            break;
+          }
+        } else {
+          // Generic handler for the 12 new fighters' projectiles & beam Final Smashes
+          const spec = getNewFighterSpec(p.character);
+          if (spec && dist < p.radius + 30 && !p.hitCooldowns[target.id]) {
+            const dir = p.vx >= 0 ? 1 : -1;
+            const isBeamFinal = p.radius >= 54;
+            this.applyHit(
+              owner,
+              target,
+              isBeamFinal ? spec.finalDmg : spec.projDmg,
+              dir * (isBeamFinal ? 1160 : 580),
+              isBeamFinal ? -520 : -260,
+              isBeamFinal ? 0.68 : 0.36,
+              isBeamFinal || p.radius >= 26,
+              spec.accent,
+              isBeamFinal
+            );
+            p.hitCooldowns[target.id] = isBeamFinal ? 0.48 : 0.36;
+            this.spawnHitBurst(p.x, p.y, spec.accent, isBeamFinal ? 26 : 12, isBeamFinal);
+            if (!isBeamFinal && p.kind === 'revolver_shot') consumed = true;
           }
         }
       }
@@ -5152,7 +6846,7 @@ export class GameSimulation {
         ? '#34d399'
         : f.character === 'yuta'
         ? '#e879f9'
-        : '#ef4444';
+        : getNewFighterSpec(f.character)?.accent ?? '#ef4444';
     this.state.koBeams.push({
       id: this.nextId++,
       x: clamp(f.x, b.left + 30, b.right - 30),
@@ -5167,7 +6861,14 @@ export class GameSimulation {
     this.emitSound('ko', 1.45);
 
     const killer = this.findFighterById(f.lastKnockbackBy) ?? this.state.fighters.find((o) => o.id !== f.id && o.pose !== 'ko');
-    if (killer && !killer.isCurse) killer.kos++;
+    if (killer && !killer.isCurse && !killer.isShadowClone && !killer.isTransfiguredHuman && !killer.isMahoraga) killer.kos++;
+
+    // Summons (Transfigured Human / Mahoraga) simply die when knocked out of the arena — never affect match win/loss!
+    if (f.isTransfiguredHuman || f.isMahoraga) {
+      f.stocks = 0;
+      f.pose = 'ko';
+      return;
+    }
 
     if (this.state.mode === 'practice') {
       const spawn = stage.spawns[f.id % stage.spawns.length] ?? { x: 0, y: 130 };
@@ -5182,7 +6883,9 @@ export class GameSimulation {
     f.stocks--;
     if (f.stocks <= 0) {
       f.pose = 'ko';
-      const alivePlayers = this.state.fighters.filter((p) => !p.isCurse && p.stocks > 0 && p.pose !== 'ko');
+      const alivePlayers = this.state.fighters.filter(
+        (p) => !p.isCurse && !p.isShadowClone && !p.isTransfiguredHuman && !p.isMahoraga && p.stocks > 0 && p.pose !== 'ko'
+      );
       if (this.state.mode === 'wave') {
         if (alivePlayers.length === 0) {
           this.state.status = 'finished';
@@ -5217,7 +6920,9 @@ export class GameSimulation {
   }
 
   private finishByTimeout(): void {
-    const players = this.state.fighters.filter((f) => !f.isCurse);
+    const players = this.state.fighters.filter(
+      (f) => !f.isCurse && !f.isShadowClone && !f.isTransfiguredHuman && !f.isMahoraga
+    );
     this.state.status = 'finished';
     if (players.length === 0) {
       this.state.winnerId = null;
@@ -5282,9 +6987,538 @@ export class GameSimulation {
       this.state.finalBanner.timer -= dt;
       if (this.state.finalBanner.timer <= 0) this.state.finalBanner = null;
     }
+    if (this.state.domainBanner) {
+      this.state.domainBanner.timer -= dt;
+      if (this.state.domainBanner.timer <= 0) this.state.domainBanner = null;
+    }
     if (this.state.waveBanner) {
       this.state.waveBanner.timer -= dt;
       if (this.state.waveBanner.timer <= 0) this.state.waveBanner = null;
+    }
+  }
+
+  private tryCastDomain(f: FighterState): void {
+    const def = DOMAIN_DEFS[f.character];
+    if (!def || f.domainMeter < 100) return;
+
+    f.domainMeter = 0;
+    f.invulnTimer = Math.max(f.invulnTimer, 0.9);
+    f.pose = 'final_smash';
+    f.vx = 0;
+    f.vy = Math.min(f.vy, 0);
+
+    // Check if overlapping an active or starting enemy Domain -> TRIGGER 5-SECOND DOMAIN CLASH!
+    if (!this.state.domainClash) {
+      const other = this.state.domains.find(
+        (d) =>
+          d.ownerId !== f.id &&
+          Math.hypot(f.x - d.x, f.y - 38 - d.y) < d.radius + def.radius * 0.95
+      );
+      if (other) {
+        const otherFighter = this.findFighterById(other.ownerId);
+        const cx = (other.x + f.x) * 0.5;
+        const cy = (other.y + (f.y - 38)) * 0.5;
+        const clashRadius = 310;
+        const trappedIds: number[] = [other.ownerId, f.id];
+        for (const fighter of this.state.fighters) {
+          if (fighter.pose === 'ko') continue;
+          if (!trappedIds.includes(fighter.id) && Math.hypot(fighter.x - cx, fighter.y - 38 - cy) <= clashRadius) {
+            trappedIds.push(fighter.id);
+          }
+        }
+        this.state.domains = this.state.domains.filter((d) => d.id !== other.id);
+        this.state.domainClash = {
+          casterAId: other.ownerId,
+          casterBId: f.id,
+          nameA: other.name,
+          nameB: def.name,
+          labelA: other.ownerLabel,
+          labelB: f.label,
+          charA: other.character,
+          charB: f.character,
+          colorA: other.primary,
+          colorB: def.primary,
+          x: cx,
+          y: cy,
+          radius: clashRadius,
+          timer: 5.0,
+          maxTimer: 5.0,
+          damageA: 0,
+          damageB: 0,
+          trappedIds,
+        };
+        if (otherFighter) {
+          otherFighter.shockTimer = 0;
+          otherFighter.hitstunTimer = 0;
+        }
+        this.state.domainBanner = {
+          text: 'DOMAIN CLASH!',
+          subtitle: `${other.name} vs ${def.name} · 5s Damage Duel!`,
+          color: '#fde047',
+          timer: 2.0,
+          maxTimer: 2.0,
+        };
+        this.state.screenShake = Math.max(this.state.screenShake, 22);
+        this.state.finalFlashTimer = 0.65;
+        this.emitSound('domain_clash', 1.5);
+        this.spawnHitBurst(cx, cy, '#fde047', 30, true);
+        return;
+      }
+    }
+
+    this.spawnDomainSphere(f, def, true);
+  }
+
+  private spawnDomainSphere(
+    f: FighterState,
+    def: (typeof DOMAIN_DEFS)[CharacterId],
+    withStartup = false
+  ): void {
+    if (!def) return;
+    // Replace any previous domain by this same owner
+    this.state.domains = this.state.domains.filter((d) => d.ownerId !== f.id);
+    const dx = f.x;
+    const dy = f.y - 38;
+    const startup = withStartup ? 1.15 : 0;
+    const trappedIds: number[] = [];
+    if (!withStartup) {
+      trappedIds.push(f.id);
+      for (const fighter of this.state.fighters) {
+        if (fighter.pose === 'ko') continue;
+        if (!trappedIds.includes(fighter.id) && Math.hypot(fighter.x - dx, fighter.y - 38 - dy) <= def.radius) {
+          trappedIds.push(fighter.id);
+        }
+      }
+    }
+    const domain: ActiveDomain = {
+      id: this.nextId++,
+      ownerId: f.id,
+      ownerLabel: f.label,
+      character: f.character,
+      name: def.name,
+      effect: def.effect,
+      x: dx,
+      y: dy,
+      radius: def.radius,
+      life: def.duration,
+      maxLife: def.duration,
+      startupTimer: startup,
+      maxStartup: startup || 1,
+      trappedIds,
+      tickTimer: 0.15,
+      primary: def.primary,
+      secondary: def.secondary,
+    };
+    this.state.domains.push(domain);
+    this.state.domainBanner = {
+      text: withStartup ? `OPENING: ${def.name.toUpperCase()}` : `DOMAIN: ${def.name.toUpperCase()}`,
+      subtitle: withStartup ? `${f.label} · Press T Now to CLASH!` : `${f.label} · Barrier Sealed!`,
+      color: def.primary,
+      timer: withStartup ? 1.5 : 2.0,
+      maxTimer: withStartup ? 1.5 : 2.0,
+    };
+    this.state.screenShake = Math.max(this.state.screenShake, withStartup ? 12 : 18);
+    this.state.finalFlashTimer = withStartup ? 0.3 : 0.45;
+    this.emitSound('domain_cast', 1.45);
+    this.spawnHitBurst(domain.x, domain.y, def.primary, withStartup ? 18 : 28, true);
+  }
+
+  private updateDomains(dt: number): void {
+    // Active 5-second Domain Clash duel
+    if (this.state.domainClash) {
+      const c = this.state.domainClash;
+      c.timer -= dt;
+      if (this.state.tick % 5 === 0) {
+        this.addParticle({
+          x: c.x + (Math.random() - 0.5) * c.radius * 0.4,
+          y: c.y + (Math.random() - 0.5) * c.radius * 0.8,
+          vx: (Math.random() - 0.5) * 180,
+          vy: (Math.random() - 0.5) * 180,
+          size: 7,
+          color: Math.random() > 0.5 ? c.colorA : c.colorB,
+          alpha: 0.9,
+          life: 0.25,
+          maxLife: 0.25,
+          gravity: 0,
+          kind: 'spark',
+        });
+      }
+      if (c.timer <= 0) {
+        this.resolveDomainClash(c);
+      }
+      return;
+    }
+
+    const survivors: ActiveDomain[] = [];
+    for (const d of this.state.domains) {
+      const owner = this.findFighterById(d.ownerId);
+      if (!owner || owner.pose === 'ko') continue;
+
+      // Startup windup phase — barrier hasn't sealed yet, opponents can press T to CLASH!
+      if (d.startupTimer > 0) {
+        d.startupTimer = Math.max(0, d.startupTimer - dt);
+        if (d.startupTimer === 0) {
+          // Barrier seals shut! Lock everyone currently inside!
+          d.trappedIds = [owner.id];
+          for (const fighter of this.state.fighters) {
+            if (fighter.pose === 'ko') continue;
+            if (!d.trappedIds.includes(fighter.id) && Math.hypot(fighter.x - d.x, fighter.y - 38 - d.y) <= d.radius) {
+              d.trappedIds.push(fighter.id);
+            }
+          }
+          this.state.domainBanner = {
+            text: `DOMAIN: ${d.name.toUpperCase()}`,
+            subtitle: `${d.ownerLabel} · Barrier Sealed!`,
+            color: d.primary,
+            timer: 1.8,
+            maxTimer: 1.8,
+          };
+          this.state.screenShake = Math.max(this.state.screenShake, 20);
+          this.spawnHitBurst(d.x, d.y, d.primary, 28, true);
+
+          // Megumi's Chimera Shadow Garden spawns a Shadow Clone CPU that fights ONLY inside the domain!
+          if (d.effect === 'shadow_garden') {
+            const cloneId = this.nextFighterId++;
+            const clone = this.createFighter(
+              cloneId,
+              'Shadow',
+              owner.character,
+              true,
+              false,
+              clamp(d.x - owner.facing * 52, d.x - d.radius + 50, d.x + d.radius - 50),
+              d.y + 20,
+              owner.facing,
+              this.state.mode,
+              owner.team > 0 ? owner.team : 99
+            );
+            clone.isShadowClone = true;
+            clone.shadowOwnerId = owner.id;
+            clone.shadowDomainId = d.id;
+            clone.domainMeter = 0;
+            clone.hasDomain = false;
+            clone.stocks = 99;
+            clone.maxStocks = 99;
+            clone.invulnTimer = 0.4;
+            this.state.fighters.push(clone);
+            d.trappedIds.push(cloneId);
+            this.spawnHitBurst(clone.x, clone.y - 38, '#2dd4bf', 20, true);
+            this.addFloatingText(clone.x, clone.y - 102, 'SHADOW CLONE!', '#2dd4bf', 1.1);
+          }
+        }
+        survivors.push(d);
+        continue;
+      }
+
+      d.life -= dt;
+      if (d.life <= 0) continue;
+
+      d.tickTimer -= dt;
+      if (d.tickTimer <= 0) {
+        const def = DOMAIN_DEFS[d.character];
+        d.tickTimer = def?.tickInterval ?? 0.45;
+
+        // Hakari Idle Death Gamble buffs Hakari inside his own dome!
+        if (d.effect === 'death_gamble' && Math.hypot(owner.x - d.x, owner.y - 38 - d.y) <= d.radius) {
+          owner.percent = Math.max(0, owner.percent - 5);
+          owner.jackpotTimer = Math.max(owner.jackpotTimer ?? 0, 6.0);
+          this.addFloatingText(owner.x, owner.y - 102, 'JACKPOT +HEAL', '#10b981', 1.05);
+          this.emitSound('jackpot', 0.95);
+        }
+
+        // Megumi Chimera Shadow Garden: automatically spawns lots of auto-targeting shikigami with zero inputs!
+        if (d.effect === 'shadow_garden') {
+          const sx = d.x + (Math.random() - 0.5) * d.radius * 1.1;
+          const sy = d.y + 42 + (Math.random() - 0.5) * 40;
+          const roll = Math.random();
+          const kind = roll < 0.42 ? 'rabbit' : roll < 0.72 ? 'dog' : 'nue';
+          const foe = this.getHostiles(owner).find((h) => h.respawnTimer <= 0 && h.pose !== 'ko');
+          const aimX = foe ? foe.x - sx : owner.facing * 200;
+          const aimY = foe ? foe.y - 38 - sy : -60;
+          const aimLen = Math.hypot(aimX, aimY) || 1;
+          this.projectilesPush({
+            id: this.nextId++,
+            ownerId: owner.id,
+            character: 'megumi',
+            kind,
+            x: sx,
+            y: sy,
+            vx: (aimX / aimLen) * (kind === 'nue' ? 620 : 520),
+            vy: (aimY / aimLen) * (kind === 'nue' ? 620 : 480),
+            radius: kind === 'rabbit' ? 16 : kind === 'nue' ? 28 : 24,
+            life: kind === 'rabbit' ? 2.6 : 1.4,
+            maxLife: kind === 'rabbit' ? 2.6 : 1.4,
+            angle: Math.atan2(aimY, aimX),
+            hitCounts: {},
+            hitCooldowns: {},
+            hopPhase: Math.random() * 6,
+          });
+          this.spawnHitBurst(sx, sy, '#2dd4bf', 6, false);
+        }
+
+        // Dagon Horizon of the Captivating Skandha: spawns randomized-look & randomized-size fish (some HUGE!)
+        if (d.effect === 'ocean_domain') {
+          const fishPalette = ['#dc2626', '#0ea5e9', '#6366f1', '#14b8a6', '#f59e0b', '#ec4899', '#10b981', '#2563eb'];
+          const spawnCount = Math.random() < 0.45 ? 2 : 1;
+          for (let fi = 0; fi < spawnCount; fi++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spawnR = d.radius * (0.42 + Math.random() * 0.42);
+            const fx = d.x + Math.cos(ang) * spawnR;
+            const fy = d.y + Math.sin(ang) * spawnR * 0.72;
+            const foe = this.getHostiles(owner).find((h) => h.respawnTimer <= 0 && h.pose !== 'ko');
+            const aimX = foe ? foe.x - fx : d.x - fx;
+            const aimY = foe ? foe.y - 38 - fy : d.y - fy;
+            const aimLen = Math.hypot(aimX, aimY) || 1;
+            const isHuge = Math.random() < 0.24;
+            const fishScale = isHuge ? 2.1 + Math.random() * 1.15 : 0.78 + Math.random() * 0.85;
+            const fishVariant = isHuge && Math.random() < 0.5 ? 4 : Math.floor(Math.random() * 5);
+            const fishColor = fishPalette[Math.floor(Math.random() * fishPalette.length)];
+            this.projectilesPush({
+              id: this.nextId++,
+              ownerId: owner.id,
+              character: 'dagon',
+              kind: 'shinigami_fish',
+              x: fx,
+              y: fy,
+              vx: (aimX / aimLen) * (isHuge ? 430 : 580),
+              vy: (aimY / aimLen) * (isHuge ? 430 : 580),
+              radius: Math.round(19 * fishScale),
+              life: 2.3,
+              maxLife: 2.3,
+              angle: Math.atan2(aimY, aimX),
+              hitCounts: {},
+              hitCooldowns: {},
+              fishVariant,
+              fishScale,
+              fishColor,
+            });
+          }
+          this.emitSound('water_surge', 0.9);
+        }
+
+        // Apply sure-hit effect to enemies trapped inside the sealed sphere
+        for (const h of this.getHostiles(owner)) {
+          if (h.respawnTimer > 0 || h.pose === 'ko') continue;
+          const dist = Math.hypot(h.x - d.x, h.y - 38 - d.y);
+          if (dist > d.radius) continue;
+
+          if (d.effect === 'void_stun') {
+            // Gojo Infinite Void: stuns anyone inside except Gojo!
+            h.shockTimer = Math.max(h.shockTimer, 0.55);
+            h.hitstunTimer = Math.max(h.hitstunTimer, 0.42);
+            h.vx *= 0.25;
+            h.vy = Math.min(h.vy, 30) * 0.25;
+            if (this.state.tick % 2 === 0) {
+              this.spawnHitBurst(h.x, h.y - 42, '#c084fc', 4, false);
+            }
+          } else if (d.effect === 'shrine_slash') {
+            // Sukuna Malevolent Shrine: rapid black/white slashes + random knockback!
+            const ang = Math.random() * Math.PI * 2;
+            const kb = 360 + Math.random() * 420;
+            this.addSlash({
+              x: h.x + (Math.random() - 0.5) * 34,
+              y: h.y - 38 + (Math.random() - 0.5) * 30,
+              angle: Math.random() * Math.PI * 2,
+              radius: 76 + Math.random() * 34,
+              arc: 2.3,
+              width: 18,
+              life: 0.2,
+              maxLife: 0.2,
+              style: 'sukuna',
+              ownerId: owner.id,
+            });
+            this.emitSound('slash', 1.05);
+            this.applyHit(
+              owner,
+              h,
+              3.5,
+              Math.cos(ang) * kb,
+              Math.sin(ang) * kb - 160,
+              0.26,
+              false,
+              this.getSkinAttackColor(owner, '#ffffff'),
+              true
+            );
+          } else if (d.effect === 'shadow_garden') {
+            h.vx *= 0.72;
+            this.applyHit(owner, h, 2.5, (Math.random() - 0.5) * 140, -140, 0.16, false, '#2dd4bf', true);
+          } else if (d.effect === 'soul_domain') {
+            h.shockTimer = Math.max(h.shockTimer, 0.35);
+            this.applyHit(owner, h, 4.5, (Math.random() - 0.5) * 240, -160, 0.3, false, this.getSkinAttackColor(owner, '#67e8f9'), true);
+          } else if (d.effect === 'magma_domain') {
+            // Coffin of the Iron Mountain: steadily burns everyone trapped inside!
+            const jCol = this.getSkinAttackColor(owner, '#f97316');
+            this.applyHit(owner, h, 4.2, (Math.random() - 0.5) * 160, -140, 0.16, false, jCol, true);
+            this.spawnHitBurst(h.x, h.y - 38, jCol, 6, false);
+            this.addFloatingText(h.x + (Math.random() - 0.5) * 18, h.y - 88, 'BURN', jCol, 0.82);
+          } else if (d.effect === 'blossom_domain') {
+            // Hanami Domain: opponents CANNOT attack/use moves inside, only move & jump!
+            owner.percent = Math.max(0, owner.percent - 2);
+            this.spawnHitBurst(h.x, h.y - 42, '#4ade80', 4, false);
+            this.addFloatingText(h.x, h.y - 96, 'SILENCED', '#86efac', 0.84);
+          } else if (d.effect === 'ocean_domain') {
+            // Ambient sea chip inside Dagon's domain alongside the randomized fish swarm
+            if (Math.random() < 0.35) {
+              this.spawnHitBurst(h.x, h.y - 38, '#38bdf8', 5, false);
+            }
+          } else if (d.effect === 'mutual_love') {
+            this.addSlash({
+              x: h.x,
+              y: h.y - 40,
+              angle: Math.random() * Math.PI * 2,
+              radius: 74,
+              arc: 2.1,
+              width: 16,
+              life: 0.2,
+              maxLife: 0.2,
+              style: 'yuta_love',
+            });
+            this.applyHit(owner, h, 4.5, (Math.random() - 0.5) * 280, -260, 0.26, false, '#e879f9', true);
+          } else if (d.effect === 'granite_domain') {
+            this.applyHit(owner, h, 5.5, (h.x >= d.x ? 1 : -1) * 440, -280, 0.3, false, '#22d3ee', true);
+            this.spawnHitBurst(h.x, h.y - 38, '#22d3ee', 8, false);
+          } else if (d.effect === 'sky_domain') {
+            this.applyHit(owner, h, 4.5, (Math.random() - 0.5) * 480, -320, 0.28, false, '#93c5fd', true);
+          }
+        }
+      }
+      survivors.push(d);
+    }
+    this.state.domains = survivors;
+  }
+
+  private resolveDomainClash(c: NonNullable<GameSnapshot['domainClash']>): void {
+    this.state.domainClash = null;
+    const aWon = c.damageA > c.damageB || (c.damageA === c.damageB && Math.random() < 0.5);
+    const winnerId = aWon ? c.casterAId : c.casterBId;
+    const loserId = aWon ? c.casterBId : c.casterAId;
+    const winner = this.findFighterById(winnerId);
+    const loser = this.findFighterById(loserId);
+
+    this.emitSound('domain_win', 1.5);
+    this.state.screenShake = Math.max(this.state.screenShake, 26);
+
+    if (winner && winner.pose !== 'ko') {
+      const def = DOMAIN_DEFS[winner.character];
+      if (def) {
+        this.spawnDomainSphere(winner, def, false);
+        this.state.domainBanner = {
+          text: `${winner.label} WON THE CLASH!`,
+          subtitle: `${def.name} overwhelms the arena!`,
+          color: def.primary,
+          timer: 2.3,
+          maxTimer: 2.3,
+        };
+      }
+      if (loser && loser.pose !== 'ko') {
+        const dir = loser.x >= winner.x ? 1 : -1;
+        this.applyHit(winner, loser, 14, dir * 820, -420, 0.65, true, def?.primary ?? '#fde047', true);
+      }
+    }
+  }
+
+  /**
+   * Solid real spherical barriers for sealed Domains AND active Domain Clashes:
+   * - Insiders (trappedIds) cannot leave the inner dome.
+   * - Outsiders cannot pass through and can STAND/WALK/JUMP on top of the dome!
+   */
+  private enforceDomainBarriers(_stage: StageDef, _dt: number): void {
+    const spheres: { x: number; y: number; radius: number; trappedIds: number[] }[] = [];
+    for (const d of this.state.domains) {
+      if (d.startupTimer <= 0) {
+        spheres.push({ x: d.x, y: d.y, radius: d.radius, trappedIds: d.trappedIds });
+      }
+    }
+    if (this.state.domainClash) {
+      const c = this.state.domainClash;
+      spheres.push({ x: c.x, y: c.y, radius: c.radius, trappedIds: c.trappedIds });
+    }
+    if (spheres.length === 0) return;
+
+    for (const s of spheres) {
+      const innerMax = Math.max(40, s.radius - 26);
+      const outerMin = s.radius + 18;
+      for (const f of this.state.fighters) {
+        if (f.pose === 'ko' || f.respawnTimer > 0) continue;
+        const centerOffset = f.h * 0.5;
+        const fx = f.x;
+        const fy = f.y - centerOffset;
+        const dx = fx - s.x;
+        const dy = fy - s.y;
+        const dist = Math.hypot(dx, dy) || 0.001;
+        const nx = dx / dist;
+        const ny = dy / dist;
+
+        const isTrapped = s.trappedIds.includes(f.id);
+        if (isTrapped) {
+          // Trap strictly inside the sealed barrier sphere!
+          if (dist > innerMax) {
+            f.x = s.x + nx * innerMax;
+            f.y = s.y + ny * innerMax + centerOffset;
+            const outVel = f.vx * nx + f.vy * ny;
+            if (outVel > 0) {
+              f.vx -= nx * outVel * 1.15;
+              f.vy -= ny * outVel * 1.15;
+            }
+          }
+        } else {
+          // Solid outer dome! Outsiders cannot pass through and can walk ON TOP of the dome!
+          if (dist < outerMin) {
+            // Check feet against upper dome hemisphere so walking on top feels crisp and smooth
+            const feetDx = f.x - s.x;
+            const feetDy = f.y - s.y;
+            const feetDist = Math.hypot(feetDx, feetDy) || 0.001;
+            const onTop = feetDy < -s.radius * 0.28 && Math.abs(feetDx) < s.radius * 0.92;
+            if (onTop && f.vy >= -40) {
+              const surfY = s.y - Math.sqrt(Math.max(0, s.radius * s.radius - feetDx * feetDx));
+              if (f.y >= surfY - 6) {
+                f.y = surfY;
+                f.vy = 0;
+                f.grounded = true;
+                f.jumpsLeft = f.maxJumps;
+                f.upSpecialAvailable = true;
+                f.fastFalling = false;
+                f.coyoteTimer = 0.1;
+                f.recovering = false;
+                continue;
+              }
+            }
+            if (feetDist < s.radius + 14) {
+              f.x = s.x + nx * outerMin;
+              f.y = s.y + ny * outerMin + centerOffset;
+              const inVel = f.vx * nx + f.vy * ny;
+              if (inVel < 0) {
+                f.vx -= nx * inVel;
+                f.vy -= ny * inVel;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private updateToadTongues(dt: number): void {
+    for (let i = this.state.toadTongues.length - 1; i >= 0; i--) {
+      const tt = this.state.toadTongues[i];
+      tt.life -= dt;
+      const owner = this.findFighterById(tt.ownerId);
+      if (owner) {
+        tt.originX = owner.x + tt.facing * 42;
+        tt.originY = owner.y - 34;
+        if (tt.targetId !== null) {
+          const target = this.findFighterById(tt.targetId);
+          if (target) {
+            // Actively reel target right in front of Megumi!
+            target.x += (tt.originX + tt.facing * 48 - target.x) * Math.min(1, dt * 11);
+            target.y += (owner.y - target.y) * Math.min(1, dt * 8);
+            tt.tipX = target.x;
+            tt.tipY = target.y - 38;
+          }
+        }
+      }
+      if (tt.life <= 0) {
+        this.state.toadTongues.splice(i, 1);
+      }
     }
   }
 }

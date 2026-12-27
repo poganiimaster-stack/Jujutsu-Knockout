@@ -44,6 +44,18 @@ const CHAR_LIST: { id: CharacterId; label: string; activeCls: string }[] = [
   { id: 'nanami', label: 'Nanami', activeCls: 'border-amber-400 bg-amber-500/20 text-white' },
   { id: 'maki', label: 'Maki', activeCls: 'border-emerald-400 bg-emerald-500/20 text-white' },
   { id: 'yuta', label: 'Yuta', activeCls: 'border-fuchsia-400 bg-fuchsia-500/20 text-white' },
+  { id: 'ryu', label: 'Ryu', activeCls: 'border-cyan-400 bg-cyan-500/20 text-white' },
+  { id: 'uro', label: 'Uro', activeCls: 'border-blue-400 bg-blue-500/20 text-white' },
+  { id: 'kurourushi', label: 'Kuro', activeCls: 'border-amber-400 bg-amber-500/20 text-white' },
+  { id: 'dhruv', label: 'Dhruv', activeCls: 'border-yellow-300 bg-yellow-500/20 text-white' },
+  { id: 'geto', label: 'Geto', activeCls: 'border-purple-400 bg-purple-500/20 text-white' },
+  { id: 'reggie', label: 'Reggie', activeCls: 'border-sky-400 bg-sky-500/20 text-white' },
+  { id: 'mai', label: 'Mai', activeCls: 'border-violet-400 bg-violet-500/20 text-white' },
+  { id: 'inumaki', label: 'Inumaki', activeCls: 'border-indigo-400 bg-indigo-500/20 text-white' },
+  { id: 'kashimo', label: 'Kashimo', activeCls: 'border-cyan-300 bg-cyan-500/20 text-white' },
+  { id: 'hakari', label: 'Hakari', activeCls: 'border-emerald-400 bg-emerald-500/20 text-white' },
+  { id: 'mechamaru', label: 'Mecha', activeCls: 'border-sky-300 bg-sky-500/20 text-white' },
+  { id: 'miwa', label: 'Miwa', activeCls: 'border-sky-200 bg-sky-400/20 text-white' },
 ];
 
 const TEAM_STYLE: Record<number, { label: string; cls: string }> = {
@@ -337,7 +349,7 @@ export function MultiplayerLobby({
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="space-y-2">
               <div className="text-xs font-semibold text-slate-400">Your Fighter</div>
-              <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4">
+              <div className="grid max-h-40 grid-cols-3 gap-1 overflow-y-auto pr-1 sm:grid-cols-5">
                 {CHAR_LIST.map((c) => (
                   <button
                     key={c.id}
@@ -469,7 +481,7 @@ export function MultiplayerLobby({
           </label>
           <div className="space-y-1.5">
             <span className="text-xs font-semibold text-slate-400">Starter Fighter</span>
-            <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5 lg:grid-cols-7">
+            <div className="grid max-h-40 grid-cols-3 gap-1 overflow-y-auto pr-1 sm:grid-cols-5 lg:grid-cols-7">
               {CHAR_LIST.map((c) => (
                 <button
                   key={c.id}

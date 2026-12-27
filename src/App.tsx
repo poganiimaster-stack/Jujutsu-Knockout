@@ -1,23 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Award, BookOpen, Skull, Swords, Target, Users, Volume2, VolumeX, ArrowLeft } from 'lucide-react';
+import { Award, BookOpen, Coins, ShoppingBag, Skull, Swords, Target, Users, Volume2, VolumeX, ArrowLeft } from 'lucide-react';
 import { CharacterGuideModal } from './components/CharacterGuideModal';
 import { CharacterIcon } from './components/CharacterIcon';
 import { FighterHUD } from './components/FighterHUD';
 import { MultiplayerLobby } from './components/MultiplayerLobby';
 import { ProfileModal } from './components/ProfileModal';
+import { ShopModal } from './components/ShopModal';
 import { CHARACTER_PORTRAITS, STAGE_BACKGROUNDS } from './game/assets';
 import { soundEngine } from './game/audio';
 import { EMPTY_INPUT, FIXED_DT, GameSimulation, type FighterSetup } from './game/engine';
 import {
   awardMatchExp,
+  equipSkin,
   expRequiredForLevel,
   loadProfile,
+  purchaseSkin,
   sanitizeProfileName,
   saveProfile,
   type MatchExpResult,
   type PlayerProfile,
 } from './game/profile';
 import { GameRenderer } from './game/renderer';
+import type { CharacterSkinDef } from './game/skins';
 import { STAGE_LIST } from './game/stages';
 import type {
   CharacterId,
@@ -46,6 +50,18 @@ const ROSTER: { id: CharacterId; name: string; title: string; accent: string; gl
   { id: 'nanami', name: 'Nanami', title: '7:3 Ratio', accent: '#facc15', glow: 'shadow-[0_0_24px_rgba(250,204,21,0.45)]' },
   { id: 'maki', name: 'Maki', title: 'Split Soul', accent: '#34d399', glow: 'shadow-[0_0_24px_rgba(52,211,153,0.45)]' },
   { id: 'yuta', name: 'Yuta', title: 'Rika & Cursed', accent: '#e879f9', glow: 'shadow-[0_0_24px_rgba(232,121,249,0.45)]' },
+  { id: 'ryu', name: 'Ryu', title: 'Granite Blast', accent: '#22d3ee', glow: 'shadow-[0_0_24px_rgba(34,211,238,0.45)]' },
+  { id: 'uro', name: 'Uro', title: 'Sky Manip.', accent: '#93c5fd', glow: 'shadow-[0_0_24px_rgba(147,197,253,0.45)]' },
+  { id: 'kurourushi', name: 'Kuro', title: 'Swarm Curse', accent: '#f59e0b', glow: 'shadow-[0_0_24px_rgba(245,158,11,0.45)]' },
+  { id: 'dhruv', name: 'Dhruv', title: 'Orbit Track', accent: '#fde68a', glow: 'shadow-[0_0_24px_rgba(253,230,138,0.45)]' },
+  { id: 'geto', name: 'Geto', title: 'Uzumaki', accent: '#a855f7', glow: 'shadow-[0_0_24px_rgba(168,85,247,0.45)]' },
+  { id: 'reggie', name: 'Reggie', title: 'Contracts', accent: '#60a5fa', glow: 'shadow-[0_0_24px_rgba(96,165,250,0.45)]' },
+  { id: 'mai', name: 'Mai', title: 'Construction', accent: '#c084fc', glow: 'shadow-[0_0_24px_rgba(192,132,252,0.45)]' },
+  { id: 'inumaki', name: 'Inumaki', title: 'Cursed Speech', accent: '#818cf8', glow: 'shadow-[0_0_24px_rgba(129,140,248,0.45)]' },
+  { id: 'kashimo', name: 'Kashimo', title: 'Lightning God', accent: '#38bdf8', glow: 'shadow-[0_0_24px_rgba(56,189,248,0.45)]' },
+  { id: 'hakari', name: 'Hakari', title: 'Jackpot 777', accent: '#10b981', glow: 'shadow-[0_0_24px_rgba(16,185,129,0.45)]' },
+  { id: 'mechamaru', name: 'Mecha', title: 'Ultra Cannon', accent: '#38bdf8', glow: 'shadow-[0_0_24px_rgba(56,189,248,0.45)]' },
+  { id: 'miwa', name: 'Miwa', title: 'Quick Draw', accent: '#7dd3fc', glow: 'shadow-[0_0_24px_rgba(125,211,252,0.45)]' },
 ];
 
 const TEAM_BADGE: Record<number, { label: string; short: string; cls: string }> = {
@@ -82,6 +98,18 @@ const DEFAULT_SLOT_CHARS: CharacterId[] = [
   'nanami',
   'maki',
   'yuta',
+  'ryu',
+  'uro',
+  'kurourushi',
+  'dhruv',
+  'geto',
+  'reggie',
+  'mai',
+  'inumaki',
+  'kashimo',
+  'hakari',
+  'mechamaru',
+  'miwa',
 ];
 
 export default function App() {
@@ -97,6 +125,7 @@ export default function App() {
   const [guideChar, setGuideChar] = useState<CharacterId>('gojo');
   const [profile, setProfile] = useState<PlayerProfile>(() => loadProfile());
   const [profileOpen, setProfileOpen] = useState(false);
+  const [shopOpen, setShopOpen] = useState(false);
   const [lastExpResult, setLastExpResult] = useState<MatchExpResult | null>(null);
   const [muted, setMuted] = useState(false);
 
@@ -291,6 +320,9 @@ export default function App() {
         case 'KeyG':
           inp.finalSmash = down;
           break;
+        case 'KeyT':
+          inp.domain = down;
+          break;
       }
     };
 
@@ -431,6 +463,18 @@ export default function App() {
     });
   };
 
+  const handleBuySkin = (skin: CharacterSkinDef) => {
+    soundEngine.unlock();
+    soundEngine.playUiClick();
+    setProfile((prev) => purchaseSkin(prev, skin.id, skin.character, skin.price));
+  };
+
+  const handleEquipSkin = (character: CharacterId, skinId: string | null) => {
+    soundEngine.unlock();
+    soundEngine.playUiClick();
+    setProfile((prev) => equipSkin(prev, character, skinId));
+  };
+
   const startLocalMatch = (mode: GameMode) => {
     soundEngine.unlock();
     soundEngine.playUiClick();
@@ -461,6 +505,7 @@ export default function App() {
       sim = new GameSimulation('practice', targetStage, p1Char, p2Char, profile.name, 'Dummy');
     }
 
+    sim.setFighterSkin(0, profile.equippedSkins?.[p1Char]);
     simRef.current = sim;
     inputRef.current = { ...EMPTY_INPUT };
     lastHudTickRef.current = 0;
@@ -563,7 +608,21 @@ export default function App() {
               </div>
             </button>
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playUiClick();
+                setShopOpen(true);
+              }}
+              className="flex h-10 items-center gap-2 rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 text-xs font-extrabold text-amber-200 transition-colors hover:bg-amber-500/25 whitespace-nowrap"
+            >
+              <ShoppingBag className="h-4 w-4 text-amber-300" />
+              <span>Shop</span>
+              <span className="flex items-center gap-1 rounded bg-slate-950/60 px-1.5 py-0.5 font-mono-num text-amber-300">
+                <Coins className="h-3 w-3" />${profile.cash ?? 0}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -594,7 +653,7 @@ export default function App() {
             Cursed Clash
           </h1>
           <p className="mt-4 max-w-lg text-base text-slate-300">
-            13-fighter platform brawler featuring Gojo, Sukuna, Yuji, Megumi, Nobara, Todo, Nanami, Maki, Yuta &amp; Rika, plus the Disaster Curses. Up to 10 fighters, custom teams, and co-op Wave Mode.
+            25-fighter platform brawler featuring Domain Expansions, 5-second Domain Clashes, Final Smashes, up to 10 fighters, custom teams, and co-op Wave Mode.
           </p>
 
           <div className="mt-8 grid w-full max-w-md grid-cols-1 gap-3 sm:grid-cols-2">
@@ -670,12 +729,20 @@ export default function App() {
 
         {/* Quiet bottom controls reference */}
         <footer className="relative z-10 flex items-center justify-center px-6 py-5 text-xs text-slate-400">
-          <span>Move: WASD / Arrows · Jump: Space · Light: J · Special: K · Final: G · Block: R · Grab: Q/E · Dodge: Shift</span>
+          <span>Move: WASD / Arrows · Jump: Space · Light: J · Special: K · Final: G · Domain: T · Block: R · Grab: Q/E · Evade: Shift</span>
         </footer>
 
         {guideOpen && <CharacterGuideModal initialCharacter={guideChar} onClose={() => setGuideOpen(false)} />}
         {profileOpen && (
           <ProfileModal profile={profile} onSaveName={handleSaveProfileName} onClose={() => setProfileOpen(false)} />
+        )}
+        {shopOpen && (
+          <ShopModal
+            profile={profile}
+            onBuySkin={handleBuySkin}
+            onEquipSkin={handleEquipSkin}
+            onClose={() => setShopOpen(false)}
+          />
         )}
       </div>
     );
@@ -796,12 +863,23 @@ export default function App() {
                   selected ? 'border-white scale-[1.04]' : 'border-slate-700/80 opacity-65 hover:opacity-100'
                 }`}
               >
-                <img
-                  src={STAGE_BACKGROUNDS[st.id]}
-                  alt={st.name}
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
-                />
+                {STAGE_BACKGROUNDS[st.id] ? (
+                  <img
+                    src={STAGE_BACKGROUNDS[st.id]}
+                    alt={st.name}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div
+                    className="h-full w-full bg-white"
+                    style={{
+                      backgroundImage:
+                        'linear-gradient(to right, rgba(148,163,184,0.35) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.35) 1px, transparent 1px)',
+                      backgroundSize: '10px 10px',
+                    }}
+                  />
+                )}
                 <div className="absolute inset-x-0 bottom-0 bg-black/75 px-1 py-0.5 text-[9px] font-bold truncate text-white">
                   {st.name}
                 </div>
@@ -921,7 +999,7 @@ export default function App() {
         <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between gap-4 p-4 sm:p-5">
           {/* SMASH BROS FIGHTER GRID BOARD */}
           <div className="rounded-2xl border-2 border-slate-800 bg-[#0d111a]/95 p-3 shadow-2xl">
-            <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-7">
+            <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-6 lg:grid-cols-9">
               {ROSTER.map((c) => {
                 const pickedBySlots = Array.from({ length: activeSlotCount }, (_, idx) => idx).filter(
                   (idx) => slotChars[idx] === c.id
@@ -940,7 +1018,7 @@ export default function App() {
                     key={c.id}
                     type="button"
                     onClick={() => handleSelectFighter(c.id)}
-                    className={`group relative aspect-[3/4] overflow-hidden rounded-xl border-2 bg-slate-950 text-left transition-all duration-150 hover:scale-[1.04] focus:outline-none ${borderStyle} ${
+                    className={`group relative aspect-[4/5] overflow-hidden rounded-lg border-2 bg-slate-950 text-left transition-all duration-150 hover:scale-[1.05] focus:outline-none ${borderStyle} ${
                       hasAny ? c.glow : ''
                     }`}
                   >
@@ -953,14 +1031,14 @@ export default function App() {
                     <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/20 to-transparent" />
 
                     {/* Active Slot Corner Tags */}
-                    <div className="absolute top-1.5 left-1.5 flex flex-wrap gap-0.5 max-w-[70%]">
+                    <div className="absolute top-1 left-1 flex flex-wrap gap-0.5 max-w-[70%]">
                       {pickedBySlots.map((idx) => {
                         const meta = getSlotMeta(idx);
                         const tag = idx === 0 ? 'P1' : isPractice ? 'DMY' : isWave ? `A${idx}` : meta.tag;
                         return (
                           <span
                             key={idx}
-                            className={`rounded px-1 py-0.5 text-[9px] font-black uppercase tracking-wider shadow ${meta.bg} ${meta.text}`}
+                            className={`rounded px-1 py-0.5 text-[8px] font-black uppercase tracking-wider shadow ${meta.bg} ${meta.text}`}
                           >
                             {tag}
                           </span>
@@ -969,19 +1047,19 @@ export default function App() {
                     </div>
 
                     {/* Item Emblem Top Right */}
-                    <div className="absolute top-2 right-2 flex h-7 w-7 items-center justify-center rounded-md border border-white/15 bg-black/65 backdrop-blur-sm">
-                      <CharacterIcon character={c.id} size={18} />
+                    <div className="absolute top-1 right-1 flex h-6 w-6 items-center justify-center rounded border border-white/15 bg-black/65 backdrop-blur-sm">
+                      <CharacterIcon character={c.id} size={14} />
                     </div>
 
                     {/* Fighter Name Ribbon */}
-                    <div className="absolute inset-x-0 bottom-0 px-2 pb-1.5">
+                    <div className="absolute inset-x-0 bottom-0 px-1.5 pb-1">
                       <div
-                        className="font-display text-xl font-black uppercase leading-none tracking-wide text-white drop-shadow"
+                        className="font-display text-base font-black uppercase leading-none tracking-wide text-white drop-shadow truncate"
                         style={{ textShadow: `0 2px 10px ${c.accent}99` }}
                       >
                         {c.name}
                       </div>
-                      <div className="mt-0.5 text-[9px] font-semibold uppercase tracking-wider text-slate-300 truncate">
+                      <div className="mt-0.5 text-[8px] font-semibold uppercase tracking-wider text-slate-300 truncate">
                         {c.title}
                       </div>
                     </div>
@@ -1247,7 +1325,13 @@ export default function App() {
           }}
           onExit={exitToMenu}
           onPracticeReset={() => simRef.current?.resetPractice()}
-          onPracticeSwap={() => simRef.current?.swapPracticeCharacters()}
+          onPracticeSwap={() => {
+            const sim = simRef.current;
+            if (!sim) return;
+            sim.swapPracticeCharacters();
+            const nextChar = sim.state.fighters[0]?.character;
+            if (nextChar) sim.setFighterSkin(0, profile.equippedSkins?.[nextChar]);
+          }}
           onPracticeToggleAutoReset={() => simRef.current?.toggleAutoResetPracticeDamage()}
           onPracticeChangeStage={(nextStage) => {
             setStageId(nextStage);
@@ -1294,6 +1378,11 @@ export default function App() {
                 <h2 className="font-display text-5xl font-extrabold tracking-tight text-white">
                   {isTeamWin ? `Team ${winner!.team} Wins!` : winner ? `${winner.label} Wins` : 'Draw'}
                 </h2>
+                {hudSnapshot.winReason && (
+                  <p className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                    {hudSnapshot.winReason}
+                  </p>
+                )}
                 {winner && (
                   <div className="flex flex-col items-center gap-3">
                     <div className="mx-auto h-28 w-28 overflow-hidden rounded-xl border border-slate-600">
@@ -1337,9 +1426,14 @@ export default function App() {
                     )}
                   </div>
                   <div className="text-right">
-                    <span className="font-mono-num text-sm font-bold text-amber-300">
-                      +{lastExpResult.gainedExp} EXP
-                    </span>
+                    <div className="flex items-center justify-end gap-2">
+                      <span className="font-mono-num text-sm font-bold text-amber-300">
+                        +{lastExpResult.gainedExp} EXP
+                      </span>
+                      <span className="inline-flex items-center gap-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 px-1.5 py-0.5 font-mono-num text-xs font-bold text-emerald-300">
+                        <Coins className="h-3 w-3" />+${lastExpResult.gainedCash}
+                      </span>
+                    </div>
                     <div className="text-[10px] text-slate-400">
                       {lastExpResult.mode === 'multiplayer'
                         ? 'Multiplayer Bonus'

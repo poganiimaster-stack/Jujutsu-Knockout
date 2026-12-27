@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
 import { CHARACTER_PORTRAITS } from '../game/assets';
+import { DOMAIN_DEFS } from '../game/domainData';
 import { CHARACTER_GUIDES } from '../game/guide';
 import type { CharacterId } from '../game/types';
 import { CHARACTER_ICON_NAMES, CharacterIcon } from './CharacterIcon';
@@ -24,11 +25,24 @@ const CHAR_TABS: { id: CharacterId; label: string; activeCls: string }[] = [
   { id: 'nanami', label: 'Nanami', activeCls: 'bg-amber-400 text-slate-950' },
   { id: 'maki', label: 'Maki', activeCls: 'bg-emerald-400 text-slate-950' },
   { id: 'yuta', label: 'Yuta', activeCls: 'bg-fuchsia-400 text-slate-950' },
+  { id: 'ryu', label: 'Ryu', activeCls: 'bg-cyan-400 text-slate-950' },
+  { id: 'uro', label: 'Uro', activeCls: 'bg-blue-400 text-slate-950' },
+  { id: 'kurourushi', label: 'Kuro', activeCls: 'bg-amber-500 text-slate-950' },
+  { id: 'dhruv', label: 'Dhruv', activeCls: 'bg-yellow-300 text-slate-950' },
+  { id: 'geto', label: 'Geto', activeCls: 'bg-purple-500 text-white' },
+  { id: 'reggie', label: 'Reggie', activeCls: 'bg-sky-400 text-slate-950' },
+  { id: 'mai', label: 'Mai', activeCls: 'bg-violet-400 text-slate-950' },
+  { id: 'inumaki', label: 'Inumaki', activeCls: 'bg-indigo-400 text-slate-950' },
+  { id: 'kashimo', label: 'Kashimo', activeCls: 'bg-cyan-300 text-slate-950' },
+  { id: 'hakari', label: 'Hakari', activeCls: 'bg-emerald-400 text-slate-950' },
+  { id: 'mechamaru', label: 'Mechamaru', activeCls: 'bg-sky-300 text-slate-950' },
+  { id: 'miwa', label: 'Miwa', activeCls: 'bg-sky-200 text-slate-950' },
 ];
 
 export function CharacterGuideModal({ initialCharacter = 'gojo', onClose }: CharacterGuideModalProps) {
   const [selected, setSelected] = useState<CharacterId>(initialCharacter);
   const guide = CHARACTER_GUIDES[selected];
+  const domainDef = DOMAIN_DEFS[selected];
   const lightMoves = guide.moves.filter((m) => m.category === 'Light');
   const specialMoves = guide.moves.filter((m) => m.category === 'Special');
   const finalMoves = guide.moves.filter((m) => m.category === 'Final Smash');
@@ -45,7 +59,7 @@ export function CharacterGuideModal({ initialCharacter = 'gojo', onClose }: Char
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 px-6 py-4">
           <div className="flex flex-wrap items-center gap-4">
             <h2 className="font-display text-3xl font-bold tracking-wide text-white">Character Guide</h2>
-            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-900 p-1">
+            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-900 p-1 max-w-2xl">
               {CHAR_TABS.map((tab) => {
                 const active = selected === tab.id;
                 return (
@@ -53,11 +67,11 @@ export function CharacterGuideModal({ initialCharacter = 'gojo', onClose }: Char
                     key={tab.id}
                     type="button"
                     onClick={() => setSelected(tab.id)}
-                    className={`flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-sm font-semibold whitespace-nowrap transition-colors ${
+                    className={`flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold whitespace-nowrap transition-colors ${
                       active ? tab.activeCls : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    <CharacterIcon character={tab.id} size={16} />
+                    <CharacterIcon character={tab.id} size={13} />
                     <span>{tab.label}</span>
                   </button>
                 );
@@ -170,6 +184,20 @@ export function CharacterGuideModal({ initialCharacter = 'gojo', onClose }: Char
                 </div>
               </div>
             )}
+            {domainDef && (
+              <div>
+                <h4 className="mb-2.5 font-display text-xl font-bold tracking-wide text-sky-300">
+                  Domain Expansion <span className="ml-2 font-sans text-xs font-normal text-slate-400">Press T when Domain meter hits 100%</span>
+                </h4>
+                <div className="grid grid-cols-1 gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-3 sm:grid-cols-[150px_210px_1fr] sm:items-center sm:gap-4">
+                  <span className="font-mono text-xs font-semibold text-sky-200">T (Full Domain)</span>
+                  <span className="font-semibold text-white">{domainDef.name}</span>
+                  <span className="text-sm text-slate-200">
+                    Deploys a large spherical domain ({domainDef.duration}s) you can freely enter or exit. Casting near an enemy domain starts a 5-second Domain Clash—whoever deals the most damage wins!
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Strategy & Escape Tips */}
@@ -201,7 +229,7 @@ export function CharacterGuideModal({ initialCharacter = 'gojo', onClose }: Char
 
         {/* Footer */}
         <div className="flex items-center justify-between border-t border-slate-800 px-6 py-3 text-xs text-slate-400">
-          <span>Move: WASD / Arrows · Space Jump · G Final Smash · R Block · Q/E Grab · Shift Dodge</span>
+          <span>Move: WASD / Arrows · Space Jump · G Final Smash · T Domain · R Block · Q/E Grab · Shift Evade</span>
           <button
             type="button"
             onClick={onClose}

@@ -377,6 +377,118 @@ export function CharacterIcon({ character, size = 24, className = '', dimmed = f
     );
   }
 
+  if (character === 'ryu') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} style={{ opacity }} aria-label="Ryu Granite Blast icon">
+        <circle cx="16" cy="16" r="12.5" fill="#172554" stroke="#22d3ee" strokeWidth="2" />
+        <path d="M5 19C9 12 16 10 27 14C20 18 13 21 5 19Z" fill="#22d3ee" stroke="#ecfeff" strokeWidth="1.4" />
+        <circle cx="22" cy="15" r="3" fill="#ffffff" />
+      </svg>
+    );
+  }
+  if (character === 'uro') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} style={{ opacity }} aria-label="Uro Sky Ripple icon">
+        <circle cx="16" cy="16" r="12.5" fill="#1e1b4b" stroke="#93c5fd" strokeWidth="2" />
+        <path d="M6 12C11 7 21 25 26 20" stroke="#93c5fd" strokeWidth="2.4" strokeLinecap="round" />
+        <path d="M8 21C13 15 19 10 24 12" stroke="#e0f2fe" strokeWidth="1.8" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (character === 'kurourushi') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} style={{ opacity }} aria-label="Kurourushi Swarm Blade icon">
+        <circle cx="16" cy="16" r="12.5" fill="#271204" stroke="#f59e0b" strokeWidth="2" />
+        <ellipse cx="16" cy="17" rx="5.5" ry="8" fill="#92400e" stroke="#fde68a" strokeWidth="1.5" />
+        <path d="M12 10L7 6M20 10L25 6M10 17H5M22 17H27" stroke="#fbbf24" strokeWidth="1.6" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (character === 'dhruv') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} style={{ opacity }} aria-label="Dhruv Orbit Track icon">
+        <circle cx="16" cy="16" r="12.5" fill="#1c1917" stroke="#fde68a" strokeWidth="2" />
+        <ellipse cx="16" cy="16" rx="9.5" ry="4.5" transform="rotate(-28 16 16)" stroke="#fde68a" strokeWidth="1.8" />
+        <ellipse cx="16" cy="16" rx="9.5" ry="4.5" transform="rotate(28 16 16)" stroke="#f59e0b" strokeWidth="1.5" />
+        <circle cx="16" cy="16" r="2.8" fill="#ffffff" />
+      </svg>
+    );
+  }
+  if (character === 'geto') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} style={{ opacity }} aria-label="Geto Uzumaki Orb icon">
+        <circle cx="16" cy="16" r="12.5" fill="#1e1b4b" stroke="#a855f7" strokeWidth="2" />
+        <path d="M16 16m-2 0a2 2 0 1 0 4 0a4 4 0 1 0 -8 0a6.5 6.5 0 1 0 13 0" stroke="#e9d5ff" strokeWidth="2" strokeLinecap="round" />
+        <circle cx="16" cy="16" r="3" fill="#09090b" stroke="#c084fc" strokeWidth="1.2" />
+      </svg>
+    );
+  }
+  if (character === 'reggie') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} style={{ opacity }} aria-label="Reggie Contract Receipt icon">
+        <path d="M9 5H23V27L20 24.5L16 27L12 24.5L9 27V5Z" fill="#eff6ff" stroke="#1d4ed8" strokeWidth="1.8" strokeLinejoin="round" />
+        <path d="M12 10H20M12 14H20M12 18H17" stroke="#2563eb" strokeWidth="1.8" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (character === 'mai') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} style={{ opacity }} aria-label="Mai Revolver icon">
+        <circle cx="16" cy="16" r="12.5" fill="#0f172a" stroke="#c084fc" strokeWidth="2" />
+        <circle cx="16" cy="16" r="6.5" stroke="#e2e8f0" strokeWidth="2" />
+        <circle cx="16" cy="11.5" r="1.5" fill="#c084fc" />
+        <circle cx="16" cy="20.5" r="1.5" fill="#c084fc" />
+        <circle cx="11.5" cy="16" r="1.5" fill="#c084fc" />
+        <circle cx="20.5" cy="16" r="1.5" fill="#c084fc" />
+        <circle cx="16" cy="16" r="1.6" fill="#ffffff" />
+      </svg>
+    );
+  }
+  if (character === 'inumaki') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} style={{ opacity }} aria-label="Inumaki Snake and Fangs icon">
+        <circle cx="16" cy="16" r="12.5" fill="#1e1b4b" stroke="#818cf8" strokeWidth="2" />
+        <circle cx="16" cy="16" r="5" stroke="#c7d2fe" strokeWidth="2" />
+        <path d="M10 12L12.5 16L10 20M22 12L19.5 16L22 20" stroke="#ffffff" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (character === 'kashimo') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} style={{ opacity }} aria-label="Kashimo Lightning Bolt icon">
+        <circle cx="16" cy="16" r="12.5" fill="#083344" stroke="#38bdf8" strokeWidth="2" />
+        <path d="M18.5 5L9.5 17H16L13.5 27L22.5 14.5H16L18.5 5Z" fill="#67e8f9" stroke="#ffffff" strokeWidth="1.3" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (character === 'hakari') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} style={{ opacity }} aria-label="Hakari Jackpot 777 icon">
+        <rect x="4" y="6" width="24" height="20" rx="5" fill="#064e3b" stroke="#facc15" strokeWidth="2" />
+        <text x="16" y="21" textAnchor="middle" fill="#facc15" fontSize="13" fontWeight="900" fontFamily="sans-serif">777</text>
+      </svg>
+    );
+  }
+  if (character === 'mechamaru') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} style={{ opacity }} aria-label="Mechamaru Visor icon">
+        <rect x="6" y="7" width="20" height="18" rx="4" fill="#e2e8f0" stroke="#0f172a" strokeWidth="2" />
+        <rect x="9" y="13" width="14" height="5" rx="2" fill="#0f172a" />
+        <circle cx="13" cy="15.5" r="1.6" fill="#38bdf8" />
+        <circle cx="19" cy="15.5" r="1.6" fill="#38bdf8" />
+      </svg>
+    );
+  }
+  if (character === 'miwa') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className={className} style={{ opacity }} aria-label="Miwa Katana icon">
+        <circle cx="16" cy="16" r="12.5" fill="#082f49" stroke="#7dd3fc" strokeWidth="2" />
+        <path d="M7 24L24 7" stroke="#e0f2fe" strokeWidth="3" strokeLinecap="round" />
+        <path d="M10 17L15 22" stroke="#7dd3fc" strokeWidth="2.5" strokeLinecap="round" />
+      </svg>
+    );
+  }
+
   // Megumi: Divine Dog (Ten Shadows wolf emblem)
   return (
     <svg
@@ -420,4 +532,16 @@ export const CHARACTER_ICON_NAMES: Record<CharacterId, string> = {
   nanami: '7:3 Cleaver',
   maki: 'Split Soul',
   yuta: 'Promise Ring',
+  ryu: 'Granite Cannon',
+  uro: 'Sky Ripple',
+  kurourushi: 'Festering Swarm',
+  dhruv: 'Orbit Seal',
+  geto: 'Uzumaki Orb',
+  reggie: 'Receipt Slip',
+  mai: 'Silver Cylinder',
+  inumaki: 'Snake & Fangs',
+  kashimo: 'Lightning Bolt',
+  hakari: 'Jackpot 777',
+  mechamaru: 'Mecha Visor',
+  miwa: 'Batto Katana',
 };

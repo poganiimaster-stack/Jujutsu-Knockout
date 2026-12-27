@@ -11,7 +11,19 @@ export type CharacterId =
   | 'todo'
   | 'nanami'
   | 'maki'
-  | 'yuta';
+  | 'yuta'
+  | 'ryu'
+  | 'uro'
+  | 'kurourushi'
+  | 'dhruv'
+  | 'geto'
+  | 'reggie'
+  | 'mai'
+  | 'inumaki'
+  | 'kashimo'
+  | 'hakari'
+  | 'mechamaru'
+  | 'miwa';
 export type StageId =
   | 'shibuya'
   | 'shrine'
@@ -21,7 +33,8 @@ export type StageId =
   | 'shinjuku'
   | 'kyoto'
   | 'school'
-  | 'practice';
+  | 'practice'
+  | 'testing';
 export type GameMode = 'vs_ai' | 'practice' | 'multiplayer' | 'wave';
 export type CurseKind = 'flyhead' | 'crawler' | 'spitter' | 'brute' | 'boss';
 
@@ -72,6 +85,7 @@ export interface InputState {
   grabLeft: boolean;
   grabRight: boolean;
   finalSmash: boolean;
+  domain: boolean;
 }
 
 export interface Platform {
@@ -81,7 +95,11 @@ export interface Platform {
   w: number;
   h: number;
   passthrough: boolean;
-  style?: 'stone' | 'wood' | 'steel' | 'shrine' | 'subway' | 'sand' | 'void';
+  style?: 'stone' | 'wood' | 'steel' | 'shrine' | 'subway' | 'sand' | 'void' | 'template' | 'root';
+  ownerId?: number;
+  life?: number;
+  maxLife?: number;
+  isBranch?: boolean;
 }
 
 export interface StageDef {
@@ -163,11 +181,26 @@ export interface FighterState {
   pummelCooldown: number;
   rabbitCooldown: number;
   finalMeter: number; // 0 to 100
-  shockTimer: number; // stunned/electrocuted by Nue
+  hasDomain: boolean; // true only for characters with a canonical Domain Expansion
+  domainMeter: number; // 0 to 100
+  jackpotTimer?: number; // Hakari Idle Death Gamble healing/surge buff
+  shockTimer: number; // stunned/electrocuted by Nue or Infinite Void
   nueRideActive: boolean; // carried upward by Nue
   nailMarkTimer: number; // cursed nail stuck in fighter for bonus Resonance pop!
-  blackFlashChance?: number; // Yuji's growing Black Flash trigger probability (0.22 -> 0.85)
-  blackFlashStreak?: number; // consecutive/total landed Black Flashes
+  blackFlashChance?: number; // Yuji & Todo's growing Black Flash trigger probability (0.22 -> 0.85)
+  blackFlashStreak?: number; // consecutive landed Black Flashes (decays if missed/idle)
+  blackFlashDecayTimer?: number; // time remaining before Black Flash streak/chance drops
+  transfigureMeter?: number; // Mahito's Soul Stock bar (0..100) to summon a Transfigured Human
+  skinId?: string; // Equipped shop skin ID for visual palette/aura customization
+  isShadowClone?: boolean; // Megumi Domain shadow clone (auto-fights inside domain, disappears on end)
+  shadowOwnerId?: number;
+  shadowDomainId?: number;
+  isTransfiguredHuman?: boolean; // Mahito full-CPU Transfigured Human summon (persists until KO'd)
+  isMahoraga?: boolean; // Megumi Final Smash rogue Mahoraga (attacks BOTH Megumi & opponents)
+  summonOwnerId?: number;
+  bubbleTrappedTimer?: number; // Dagon Up Special water bubble trap timer (1s then pops)
+  bubbleTrappedBy?: number | null;
+  dragHitTimers?: Record<number, number>; // per-target 0.2s tick timer for dragging up-special hitboxes
 
   // Active move state
   activeMove: MoveId | null;
@@ -186,6 +219,10 @@ export interface FighterState {
   squashY: number;
 
   // Edge detection for input presses
+  prevLeft: boolean;
+  prevRight: boolean;
+  prevUp: boolean;
+  prevDown: boolean;
   prevJump: boolean;
   prevLight: boolean;
   prevSpecial: boolean;
@@ -193,6 +230,7 @@ export interface FighterState {
   prevGrabLeft: boolean;
   prevGrabRight: boolean;
   prevFinalSmash: boolean;
+  prevDomain: boolean;
 
   // Track if off-stage for dummy recovery feedback
   recovering: boolean;
@@ -209,6 +247,11 @@ export interface FighterState {
   maxHp?: number;
   curseAiTimer?: number;
   curseActionCooldown?: number;
+  curseBodyColor?: string;
+  curseRimColor?: string;
+  curseEyeColor?: string;
+  curseStyle?: number;
+  curseScale?: number;
 }
 
 export interface Projectile {
@@ -239,7 +282,27 @@ export interface Projectile {
     | 'ratio_wave'
     | 'cloud_wave'
     | 'rika_strike'
-    | 'love_beam';
+    | 'love_beam'
+    | 'fire_arrow'
+    | 'granite_blast'
+    | 'sky_ripple'
+    | 'roach_swarm'
+    | 'orbit_shikigami'
+    | 'uzumaki'
+    | 'receipt_burst'
+    | 'revolver_shot'
+    | 'sonic_word'
+    | 'lightning_bolt'
+    | 'jackpot_door'
+    | 'mecha_beam'
+    | 'simple_slash'
+    | 'transfigured_human'
+    | 'fire_burst'
+    | 'lava_geyser'
+    | 'wood_ball'
+    | 'water_bubble'
+    | 'water_suction'
+    | 'water_slam';
   x: number;
   y: number;
   vx: number;
@@ -252,6 +315,14 @@ export interface Projectile {
   hitCounts: Record<number, number>;
   hitCooldowns: Record<number, number>;
   hopPhase?: number;
+  originX?: number;
+  originY?: number;
+  tickTimer?: number;
+  trappedTargetId?: number | null;
+  fishVariant?: number;
+  fishScale?: number;
+  fishColor?: string;
+  inDomain?: boolean;
 }
 
 export interface SlashEffect {
@@ -282,9 +353,20 @@ export interface SlashEffect {
     | 'nanami_ratio'
     | 'maki_steel'
     | 'yuta_love'
+    | 'fire_gold'
+    | 'cyan_blast'
+    | 'sky_teal'
+    | 'roach_amber'
+    | 'spirit_violet'
+    | 'paper_gold'
+    | 'volt_cyan'
+    | 'jackpot_emerald'
+    | 'mecha_blue'
+    | 'miwa_ice'
     | 'neutral';
   cross?: boolean;
   flip?: boolean;
+  ownerId?: number;
 }
 
 export interface Particle {
@@ -377,7 +459,16 @@ export type SoundEventType =
   | 'blade_clang'
   | 'rika_roar'
   | 'love_beam'
-  | 'cursed_speech';
+  | 'cursed_speech'
+  | 'toad_tongue'
+  | 'domain_cast'
+  | 'domain_clash'
+  | 'domain_win'
+  | 'fire_arrow'
+  | 'gunshot'
+  | 'lightning'
+  | 'jackpot'
+  | 'cannon_beam';
 
 export interface SoundEvent {
   type: SoundEventType;
@@ -390,6 +481,7 @@ export interface GameSnapshot {
   stageId: StageId;
   status: 'playing' | 'paused' | 'finished';
   winnerId: number | null;
+  winReason?: string;
   timeRemaining: number;
   hitstopTimer: number;
   screenShake: number;
@@ -405,6 +497,13 @@ export interface GameSnapshot {
   finalFlashTimer: number;
   finalBanner: { text: string; subtitle: string; color: string; timer: number; maxTimer: number } | null;
 
+  // Domain Expansion & Clash system
+  domains: ActiveDomain[];
+  domainClash: DomainClashState | null;
+  domainBanner: { text: string; subtitle: string; color: string; timer: number; maxTimer: number } | null;
+  toadTongues: ToadTongueEffect[];
+  tempPlatforms: Platform[];
+
   // Wave Mode tracking
   waveNumber: number;
   waveState: 'fighting' | 'intermission';
@@ -413,6 +512,71 @@ export interface GameSnapshot {
   cursesSlain: number;
   bossesDefeated: number;
   waveBanner: { text: string; subtitle: string; color: string; timer: number; maxTimer: number } | null;
+}
+
+export interface ActiveDomain {
+  id: number;
+  ownerId: number;
+  ownerLabel: string;
+  character: CharacterId;
+  name: string;
+  effect:
+    | 'void_stun'
+    | 'shrine_slash'
+    | 'shadow_garden'
+    | 'soul_domain'
+    | 'magma_domain'
+    | 'blossom_domain'
+    | 'ocean_domain'
+    | 'mutual_love'
+    | 'death_gamble'
+    | 'granite_domain'
+    | 'sky_domain';
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  startupTimer: number; // > 0 means opening/clashable before sealing!
+  maxStartup: number;
+  trappedIds: number[]; // fighter IDs sealed inside once startup completes
+  tickTimer: number;
+  primary: string;
+  secondary: string;
+}
+
+export interface DomainClashState {
+  casterAId: number;
+  casterBId: number;
+  nameA: string;
+  nameB: string;
+  labelA: string;
+  labelB: string;
+  charA: CharacterId;
+  charB: CharacterId;
+  colorA: string;
+  colorB: string;
+  x: number;
+  y: number;
+  radius: number;
+  timer: number;
+  maxTimer: number;
+  damageA: number;
+  damageB: number;
+  trappedIds: number[];
+}
+
+export interface ToadTongueEffect {
+  id: number;
+  ownerId: number;
+  facing: 1 | -1;
+  originX: number;
+  originY: number;
+  tipX: number;
+  tipY: number;
+  targetId: number | null;
+  life: number;
+  maxLife: number;
 }
 
 // WebSocket protocol types (up to 10 total fighters across humans + CPUs, VS/Teams or Wave Co-op!)
